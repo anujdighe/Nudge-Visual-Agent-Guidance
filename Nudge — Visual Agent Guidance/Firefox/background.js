@@ -1,8 +1,17 @@
-// Nudge v5.0 — Background Script (Firefox MV3, Bulletproof Cross-Origin & Sandboxed Iframe Relay)
+// Nudge v6.0 — Firefox Background Script (MV3, Cross-Origin Iframe Relay + MAIN-World Component Bridge)
 const api = typeof browser !== "undefined" ? browser : chrome;
 
 async function injectAllFrames(tabId) {
-  // First try injecting into all frames including about:blank / srcdoc / sandboxed iframes (Firefox 128+)
+  // 1. Inject MAIN-world component detector bridge (React/Vue/Svelte/Angular/Astro)
+  try {
+    await api.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      world: "MAIN",
+      files: ["page-bridge.js"],
+    });
+  } catch (_) {}
+
+  // 2. Inject Nudge UI into all frames (including sandboxed/srcdoc iframes on Firefox 128+)
   try {
     await api.scripting.executeScript({
       target: { tabId, allFrames: true },
@@ -12,7 +21,6 @@ async function injectAllFrames(tabId) {
     return;
   } catch (_) {}
 
-  // Fallback for Firefox 109–127 without matchOriginAsFallback
   try {
     await api.scripting.executeScript({
       target: { tabId, allFrames: true },
@@ -21,7 +29,6 @@ async function injectAllFrames(tabId) {
     return;
   } catch (_) {}
 
-  // Final fallback: top frame only
   try {
     await api.scripting.executeScript({
       target: { tabId },
@@ -51,12 +58,8 @@ async function toggleNudge(tab) {
       { type: "NUDGE_TOGGLE" },
       { frameId: 0 }
     );
-    if (response && response.ok) {
-      return;
-    }
-  } catch (_) {
-    // Not yet injected on this tab
-  }
+    if (response && response.ok) return;
+  } catch (_) {}
 
   await injectAllFrames(tab.id);
 }
@@ -88,6 +91,35 @@ api.runtime.onMessage.addListener((msg, sender) => {
         { frameId: 0 }
       )
       .catch(() => ({ ok: false }));
+  }
+
+  if (msg.type === "NUDGE_FETCH_FONT" && msg.family) {
+    const fam = String(msg.family).trim();
+    if (!fam) return Promise.resolve({ ok: false });
+    if (!globalThis.__nudgeFontCache) globalThis.__nudgeFontCache = new Map();
+    if (globalThis.__nudgeFontCache.has(fam)) {
+      return Promise.resolve({ ok: true, b64: globalThis.__nudgeFontCache.get(fam) });
+    }
+    const cssUrl = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(fam).replace(/%20/g, "+") + ":wght@400;600&display=swap";
+    return fetch(cssUrl)
+      .then((r) => r.text())
+      .then((cssText) => {
+        const m = cssText.match(/url\((https:\/\/fonts\.gstatic\.com[^)]+\.woff2)\)/i);
+        if (!m) return { ok: false, error: "No woff2 URL" };
+        return fetch(m[1]).then((r) => r.arrayBuffer());
+      })
+      .then((buf) => {
+        if (!buf || !(buf instanceof ArrayBuffer)) return { ok: false };
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        const b64 = btoa(bin);
+        globalThis.__nudgeFontCache.set(fam, b64);
+        return { ok: true, b64 };
+      })
+      .catch((err) => ({ ok: false, error: String(err) }));
   }
 
   if (msg.type === "NUDGE_RELAY_TO_CHILDREN" && sender && sender.tab) {
