@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Nudge — Visual Agent Guidance",
+  "version": "5.1.1",
+  "description": "Minimal floating orb & compact visual annotator with 1-click Remove intent, circular dithered pins, freeze animations, region drag-selection, iframe relay, micro-sounds, and full-context copy.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "nudge-guidance@local.addon",
+      "strict_min_version": "109.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_title": "Toggle Nudge (Alt+Shift+A)",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "96": "icons/icon-96.png"
+    }
+  },
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+A"
+      },
+      "description": "Toggle Nudge annotation mode"
+    }
+  }
+}
