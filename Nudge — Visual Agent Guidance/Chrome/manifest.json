@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Nudge \u2014 Visual Agent Guidance",
-  "version": "10.5.0",
+  "version": "11.8.0",
   "description": "Minimal floating orb & visual CSS inspector with Figma-style C-key comments, drag-scrub steppers, CSP-safe font preview, sensitive-data redaction, and clean Markdown handoff for AI coding agents.",
   "icons": {
     "48": "icons/icon-48.png",
@@ -11,10 +11,12 @@
   "permissions": [
     "activeTab",
     "scripting",
+    "webNavigation",
     "clipboardWrite",
     "storage"
   ],
   "host_permissions": [
+    "<all_urls>",
     "https://fonts.googleapis.com/*",
     "https://fonts.gstatic.com/*"
   ],
@@ -35,8 +37,5 @@
       },
       "description": "Toggle Nudge annotation mode"
     }
-  },
-  "optional_host_permissions": [
-    "<all_urls>"
-  ]
+  }
 }

@@ -1,15 +1,32 @@
-// Nudge v10.4 — Firefox Background Script (MV3, Cross-Origin Iframe Relay + MAIN-World Component Bridge + Always On Browse Auto-Start)
+// Nudge v11.7 — Firefox Background Script (MV3, Bulletproof Per-Frame Cross-Origin Iframe Penetration + Dynamic Subframe Auto-Reinjection + MAIN-World Bridge + Always On + Cross-Origin CSS Reader)
 const api = typeof browser !== "undefined" ? browser : chrome;
+const cssCache = new Map();
+const MAX_CSS_CACHE = 30;
+const activeTabs = new Set();
+
+if (api.tabs && api.tabs.onRemoved) {
+  api.tabs.onRemoved.addListener((tabId) => {
+    activeTabs.delete(tabId);
+  });
+}
 
 async function execAcrossFrames(tabId, opts) {
-  try {
-    await api.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      matchOriginAsFallback: true,
-      ...opts,
-    });
-    return true;
-  } catch (_) {}
+  if (api.webNavigation && typeof api.webNavigation.getAllFrames === "function") {
+    try {
+      const frames = await api.webNavigation.getAllFrames({ tabId });
+      if (Array.isArray(frames) && frames.length > 0) {
+        const results = await Promise.allSettled(
+          frames.map((f) =>
+            api.scripting.executeScript({
+              target: { tabId, frameIds: [f.frameId] },
+              ...opts,
+            })
+          )
+        );
+        return results.some((r) => r.status === "fulfilled");
+      }
+    } catch (_) {}
+  }
 
   try {
     await api.scripting.executeScript({
@@ -31,8 +48,74 @@ async function execAcrossFrames(tabId, opts) {
   }
 }
 
+async function injectSingleFrame(tabId, frameId) {
+  try {
+    await api.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      world: "MAIN",
+      files: ["page-bridge.js"],
+    });
+  } catch (_) {}
+
+  try {
+    await api.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      files: ["layout-core.js", "feature-core.js", "content.js"],
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function injectMissingSubframes(tabId) {
+  if (!api.webNavigation || typeof api.webNavigation.getAllFrames !== "function") {
+    return false;
+  }
+  try {
+    const frames = await api.webNavigation.getAllFrames({ tabId });
+    if (!Array.isArray(frames) || frames.length === 0) return false;
+    const subframes = frames.filter((f) => f && f.frameId !== 0);
+    if (subframes.length === 0) return true;
+    await Promise.allSettled(subframes.map((f) => injectSingleFrame(tabId, f.frameId)));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function relayToChildren(tabId, payload) {
+  const message = {
+    type: "NUDGE_FROM_TOP",
+    payload,
+  };
+  if (api.webNavigation && typeof api.webNavigation.getAllFrames === "function") {
+    try {
+      const frames = await api.webNavigation.getAllFrames({ tabId });
+      if (Array.isArray(frames) && frames.length > 0) {
+        const subframes = frames.filter((f) => f && f.frameId !== 0);
+        if (subframes.length > 0) {
+          await Promise.allSettled(
+            subframes.map((f) =>
+              api.tabs.sendMessage(tabId, message, { frameId: f.frameId }).catch(() => null)
+            )
+          );
+        }
+        return { ok: true, delivered: subframes.length };
+      }
+    } catch (_) {}
+  }
+
+  return api.tabs
+    .sendMessage(tabId, message)
+    .then((res) => res || { ok: true })
+    .catch(() => ({ ok: false }));
+}
+
 async function injectAllFrames(tabId, options = {}) {
-  // 1. Inject MAIN-world component detector bridge (React/Vue/Svelte/Angular/Astro) into all frames including sandboxed/srcdoc
+  activeTabs.add(tabId);
+
+  // 1. Inject MAIN-world component detector bridge (React/Vue/Svelte/Angular/Astro) into all frames
   await execAcrossFrames(tabId, {
     world: "MAIN",
     files: ["page-bridge.js"],
@@ -47,9 +130,9 @@ async function injectAllFrames(tabId, options = {}) {
     });
   }
 
-  // 3. Inject Nudge UI into all frames (including sandboxed/srcdoc iframes on Firefox 128+)
+  // 3. Inject Nudge UI into all frames individually
   await execAcrossFrames(tabId, {
-    files: ["layout-core.js", "content.js"],
+    files: ["layout-core.js", "feature-core.js", "content.js"],
   });
 }
 
@@ -72,7 +155,15 @@ async function toggleNudge(tab) {
       { type: "NUDGE_TOGGLE" },
       { frameId: 0 }
     );
-    if (response && response.ok) return;
+    if (response && response.ok) {
+      if (response.active) {
+        activeTabs.add(tab.id);
+        await injectMissingSubframes(tab.id);
+      } else {
+        activeTabs.delete(tab.id);
+      }
+      return;
+    }
   } catch (_) {}
 
   await injectAllFrames(tab.id, { autoStart: false });
@@ -81,6 +172,14 @@ async function toggleNudge(tab) {
 api.action.onClicked.addListener((tab) => {
   toggleNudge(tab);
 });
+
+if (api.webNavigation && api.webNavigation.onCompleted) {
+  api.webNavigation.onCompleted.addListener((details) => {
+    if (!details || details.frameId === 0) return;
+    if (!activeTabs.has(details.tabId)) return;
+    injectSingleFrame(details.tabId, details.frameId);
+  });
+}
 
 api.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || !msg.type) return;
@@ -104,6 +203,13 @@ api.runtime.onMessage.addListener((msg, sender) => {
         },
         { frameId: 0 }
       )
+      .catch(() => ({ ok: false }));
+  }
+
+  if (msg.type === "NUDGE_REINJECT_FRAMES" && sender && sender.tab) {
+    activeTabs.add(sender.tab.id);
+    return injectMissingSubframes(sender.tab.id)
+      .then((ok) => ({ ok }))
       .catch(() => ({ ok: false }));
   }
 
@@ -139,13 +245,32 @@ api.runtime.onMessage.addListener((msg, sender) => {
       .catch((err) => ({ ok: false, error: String(err) }));
   }
 
-  if (msg.type === "NUDGE_RELAY_TO_CHILDREN" && sender && sender.tab) {
-    return api.tabs
-      .sendMessage(sender.tab.id, {
-        type: "NUDGE_FROM_TOP",
-        payload: msg.payload,
+  if (msg.type === "NUDGE_FETCH_STYLESHEET" && msg.url) {
+    const url = String(msg.url).trim();
+    if (!/^https?:\/\//i.test(url)) {
+      return Promise.resolve({ ok: false, error: "Invalid stylesheet URL" });
+    }
+    if (cssCache.has(url)) {
+      return Promise.resolve({ ok: true, cssText: cssCache.get(url) });
+    }
+    return fetch(url)
+      .then((r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
       })
-      .catch(() => ({ ok: false }));
+      .then((cssText) => {
+        if (cssCache.size >= MAX_CSS_CACHE) {
+          const oldestKey = cssCache.keys().next().value;
+          if (oldestKey !== undefined) cssCache.delete(oldestKey);
+        }
+        cssCache.set(url, cssText);
+        return { ok: true, cssText };
+      })
+      .catch((err) => ({ ok: false, error: String(err) }));
+  }
+
+  if (msg.type === "NUDGE_RELAY_TO_CHILDREN" && sender && sender.tab) {
+    return relayToChildren(sender.tab.id, msg.payload);
   }
 
   if (msg.type === "NUDGE_SET_ALWAYS_ON") {

@@ -701,6 +701,89 @@
     } catch (_) {}
   });
 
+  // 6. v11.5 Runtime CSS.registerProperty & FontFace inspection bridge
+  const MAX_RUNTIME_CSS_PROPS = 120;
+  const runtimeRegisteredProps = [];
+  const runtimePropIndex = new Map();
+
+  function collectRuntimeFonts() {
+    const out = [];
+    try {
+      if (document.fonts && typeof document.fonts.forEach === "function") {
+        const seen = new Set();
+        document.fonts.forEach((f) => {
+          if (!f || out.length >= 50) return;
+          const family = String(f.family || "").replace(/^["']|["']$/g, "").trim();
+          if (!family) return;
+          const weight = String(f.weight || "400");
+          const style = String(f.style || "normal");
+          const status = String(f.status || "");
+          const key = `${family}|${weight}|${style}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          out.push({ family, weight, style, status });
+        });
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  function postRuntimeCssUpdate() {
+    try {
+      window.postMessage(
+        {
+          source: "nudge-page-bridge",
+          type: "NUDGE_RUNTIME_CSS_UPDATE",
+          properties: runtimeRegisteredProps.slice(),
+          fonts: collectRuntimeFonts(),
+        },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  try {
+    if (typeof window.CSS !== "undefined" && typeof window.CSS.registerProperty === "function") {
+      const origRegisterProperty = window.CSS.registerProperty.bind(window.CSS);
+      window.CSS.registerProperty = function nudgeRegisterProperty(def) {
+        const res = origRegisterProperty(def);
+        try {
+          if (def && typeof def === "object" && typeof def.name === "string" && def.name.startsWith("--")) {
+            const entry = {
+              name: def.name,
+              syntax: def.syntax !== undefined ? String(def.syntax) : "*",
+              inherits: Boolean(def.inherits),
+              initialValue: def.initialValue !== undefined ? String(def.initialValue) : "",
+            };
+            if (runtimePropIndex.has(entry.name)) {
+              const idx = runtimePropIndex.get(entry.name);
+              runtimeRegisteredProps[idx] = entry;
+            } else {
+              if (runtimeRegisteredProps.length >= MAX_RUNTIME_CSS_PROPS) {
+                const evicted = runtimeRegisteredProps.shift();
+                if (evicted) runtimePropIndex.delete(evicted.name);
+                runtimeRegisteredProps.forEach((p, i) => runtimePropIndex.set(p.name, i));
+              }
+              runtimePropIndex.set(entry.name, runtimeRegisteredProps.length);
+              runtimeRegisteredProps.push(entry);
+            }
+            postRuntimeCssUpdate();
+          }
+        } catch (_) {}
+        return res;
+      };
+    }
+  } catch (_) {}
+
+  window.addEventListener("message", (ev) => {
+    try {
+      const d = ev && ev.data;
+      if (d && d.type === "NUDGE_GET_RUNTIME_CSS") {
+        postRuntimeCssUpdate();
+      }
+    } catch (_) {}
+  });
+
   // Replay buffered errors & network requests on demand when content.js enables Dev Mode
   document.addEventListener("nudge:request-dev-errors", () => {
     try {

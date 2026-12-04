@@ -1,6 +1,44 @@
-# Nudge v10.5 — Visual Agent Guidance
+# Nudge v11.8 — Visual Agent Guidance
 
 Nudge is a minimal floating-orb visual inspector, live CSS & Flex layout editor, and opt-in Dev debugger for Firefox (MV3) that packages exact selectors, React/Vue/Svelte component chains, isolated Component CSS, live before→after CSS & layout diffs, redacted HTML snippets, and optional runtime/API errors into clean Markdown for AI coding agents.
+
+## What's New in v11.8
+- **1-Click Left / Right Sidebar Dock Flip (`#nd-sb-side-btn`)**:
+  - Added Lucide `panelLeft` and `panelRight` icons and a 1-click dock-flip button right in the Inspector Sidebar header action cluster (`Move sidebar to left` / `Move sidebar to right`).
+  - Flips the Sidebar smoothly between right-docked and left-docked (`.nd-sidebar.is-left`, mirrored resize handle, Linear Bézier spring transition), plays a subtle `modeSwitch` cue, persists `nudgeSidebarSide` in `storage.local` + `localStorage`, and syncs `sidebarSide` via `SYNC_STATE` so child iframes (e.g., Perchance) stay on the exact same side.
+  - Smart viewport-aware popup placement for the Color Picker (`#nd-cp-pop`), Font Picker (`#nd-font-menu`), Custom Select (`#nd-select-menu`), and Token Autofill (`#nd-token-menu`) opens popups cleanly to the right of a left-docked Sidebar and live-repositions open popups on flip.
+
+## What's New in v11.7
+- **Bulletproof Cross-Origin & Dynamic Iframe Penetration (Perchance, Gemini Canvas, CodePen, Storybook)**:
+  - Promoted `"<all_urls>"` into `host_permissions` and added `"webNavigation"` to `permissions` so cross-origin preview iframes (`*.perchance.org`, `null.perchance.org`, `*.googleusercontent.com`, CodePen, Storybook) are immediately inspectable without manual Always On prompts.
+  - Upgraded `background.js` with `webNavigation.getAllFrames()` per-frame `Promise.allSettled` injection (removing the invalid `matchOriginAsFallback` option) so one restricted ad or extension iframe never blocks sibling preview frames.
+  - Added `activeTabs` tracking + `webNavigation.onCompleted` subframe auto-reinjection + `NUDGE_REINJECT_FRAMES` (backed by a top-frame `MutationObserver` & iframe `load` watcher) so dynamically mounted or reloaded `srcdoc`/cross-origin iframes stay 100% inspectable automatically.
+  - Upgraded `NUDGE_RELAY_TO_CHILDREN` to deliver `NUDGE_FROM_TOP` / `SYNC_STATE` explicitly to every subframe by `{ frameId }`, and added a safe `IS_CHILD_FRAME` re-injection guard in `content.js` that re-syncs via `CHILD_HELLO` instead of toggling Nudge off.
+
+## What's New in v11.6
+- **3-Zone Sidebar Code Tab Redesign (`better-ui` + `better-layout` + `ui-skills`)**:
+  - **Zone 1 (Identity & Calm Fidelity Status Row)**: Full readable monospace element selector with ellipsis + `data-tip` paired with a quiet `#nd-code-fidelity-badge` status pill featuring a `6px` status dot (`#22C55E` Fidelity, `#F59E0B` Approx, `#94A3B8` Raster) and Title Case label.
+  - **Zone 2 (Concentric Segmented File Switcher)**: Native Framer/Linear segmented control (`9px` outer track, `3px` padding, `6px` inner active tab, zero CSS gradients, quiet `tabular-nums` count badges, `0.96` tactile press scale gated by `prefers-reduced-motion`).
+  - **Zone 3 (Inset Code Card with Integrated Action Toolbar)**: Framed `10px` code card with a `36px` toolbar displaying the active filename (`component.html`, `styles.css`, `states.css`, `tokens.css`, `toggle.js`), compact `26×26px` icon-only `#nd-copy-svg-btn` (when an SVG is present), secondary `"Copy"` (`#nd-code-copy-tab-btn`), and one elevated primary `"Copy All"` (`#nd-code-copy-all-btn`) above a scrollable `<pre>` with `overscroll-behavior: contain`.
+- **Calibrated System-Matched Web Audio Gain**: Boosted internal cue gain ceiling in `playSound()` (~0.22–0.46 peak amplitude at 100% with perceptual `Math.pow(vol, 1.4)` curve, `0.65` hard clamp, and a `DynamicsCompressorNode` soft limiter) so default `70%` volume sounds crisp and clearly audible without clipping.
+
+## What's New in v11.5
+- **DialKit-Style Sound Volume Slider (`#nd-setting-volume-row`)**: Tactile scrubbable volume slider directly beneath the Sound toggle in Settings (`#nd-settings-pop`, default `70%`, smoothly hidden when Sound is OFF). Supports pointer drag scrubbing (`setPointerCapture`), click-to-jump, keyboard arrows (`role="slider"`), confirmation audio tick on release, persistence via `storage.local` + `localStorage` (`nudgeSoundVolume`), and Web Audio gain scaling across all sound cues.
+- **Tailwind v4 / Modern CSS Full-State Extractor Fixes**:
+  - Recursively unwraps `@layer`, `@supports`, `@media (hover: hover)` / `@media (pointer: fine)` blocks and flattens CSS Nesting (`&`) rules (plus fixes `CSSLayerBlockRule` vs `CSSKeyframesRule` detection in CSSOM).
+  - Deep & recursive `var(--token)` resolution (up to 4 hops, cycle-safe) across `rootEl`, `::before`/`::after`, subtree nodes, ancestors, and parsed stylesheet custom properties—capturing nested fallbacks like `var(--raise-lifted, var(--raise-shadow))`.
+  - Full state selector coverage (`:focus-visible`, `[data-loading]`, `[data-pending]`, `[data-disabled]`, `[data-hovered]`, `[data-pressed]`, `[data-expanded]`, `[data-closed]`, `[data-unchecked]`, `:is()` / `:where()` / `:has()`, and escaped Tailwind class names like `.group\/button` and `.focus-visible\:outline-2`).
+  - Collapses generic wildcard `*[data-disabled]` noise to root/interactive elements and groups identical state declarations cleanly.
+
+## What's New in v11.3
+- **Full-Fidelity All-States Standalone Component Copy**: Extracts ALL interactive & component CSS states (`:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:disabled`, `:checked`, `[aria-checked]`, `[aria-pressed]`, `[aria-expanded]`, `[aria-selected]`, `[data-state]`, `.is-loading`, `.is-active`, `.is-open`, etc.), pseudo-elements (`::before`, `::after`, `::placeholder`, `::marker`, `::selection`, slider thumbs), ancestor/descendant & sibling combinators (`.nd-c0.is-loading .nd-c1`, `.nd-c1:checked + .nd-c2`), and `@media (prefers-reduced-motion|prefers-color-scheme)` rules.
+- **Animations, Transitions, `@keyframes`, & Scoped `:root` Variables**: Captures `transition` and `animation` declarations on both elements and `::before`/`::after`, extracts all referenced `@keyframes` blocks (plus live WAAPI fallbacks via `getAnimations()`), resolves only referenced `var(--token)` values into a compact `:root { ... }` block, and awaits cross-origin stylesheet prefetching (`ensureCrossOriginSheetsCached()`) before copying.
+- **Interactive Switch / Toggle Preservation**: Preserves `role="switch"`, `aria-checked`, `data-state`, and native form attributes in copied HTML, and appends a tiny 5-line vanilla `<script>` toggle for ARIA/data-state switches (omitted for native `<input type="checkbox">`).
+
+## What's New in v11.2
+- **Unmistakable `copy-plus` Duplicate Icon**: Quick Pill Duplicate (`⇧D`) now uses Lucide's `copy-plus` icon (overlapping squares with `+`) so it's never confused with Copy.
+- **Compact, Neutral States Pill (`#nd-pill-states-btn`)**: Auto-hugging (`width: auto`, `max-width: 112px`, `28px` height), calm neutral styling across Default and active states, and compact `Focus Ring` label for `:focus-visible`.
+- **Toggle / Switch `Checked` State Preview**: Recognizes `role="switch"`, `role="checkbox"`, `input[type="checkbox"|"radio"]`, `[aria-checked]`, and `[data-state="checked"|"unchecked"|"on"|"off"]` elements, applies matched `:checked` / `[aria-checked="true"]` / `[data-state="checked"|"on"]` CSS rules, and safely snapshots/restores `aria-checked`, `data-state`, and `.checked` without dispatching events.
 
 ## Highlights
 - **Streamlined Floating Orb & Dock**: Starts collapsed in the corner; expands into Inspect (`P`), Browse (`B`), Comments Drawer (`N`), Visible Viewport Capture (`S`), **Freeze Motion (`⇧F`)** with `pause`/`play` icon swap directly on the dock, Settings (`#nd-settings-pop`), Dev Panel (hidden until Dev Mode is enabled), `Stop`, `Copy`, and the Collapse `×` orb positioned on the **far right** so expanding and collapsing happen in the exact same spot. All `LUCIDE_DEFS` icons are `>= 18px`, with tactile Web Audio cues enabled by default (`soundEnabled: true`).
@@ -35,9 +73,34 @@ Nudge is a minimal floating-orb visual inspector, live CSS & Flex layout editor,
 - `K` — Open shortcuts cheatsheet
 - `Esc` — Close active popover, sidebar, panel, or drawer
 
-### What's New in v10.5
+### What's New in v10.6
 - **Always On Auto-Starts in Browse Mode**: Enabling Always On auto-injects Nudge in non-intrusive `Browse` mode (`window.__NUDGE_AUTO_START__`) so normal clicks are never intercepted until you switch to Inspect (`P`) or Quick Comment (`C`). Manual toolbar activation still starts in Inspect mode.
 - **Crisp Cobalt Blue Floating Orb**: Restored the signature Cobalt `#2563EB` / `#3B82F6` dotted orb & tactile accent ring across both Inspect and Browse modes.
 - **Optically Matched Dock Collapse Button**: Sized `#nd-collapse-btn` (`.nd-close-orb`) to `48px × 48px` with a crisp `20px` `×` icon to match `#nd-bar`'s exact rendered height.
 - **Full-Viewport Collapsed Orb Dragging**: Fixed `clampShellPosition()` and `attachDrag(elOrbPill)` to measure the compact `46px` orb bounds when collapsed so it drags freely to any edge or corner.
 - **Full Sandboxed / `srcdoc` Iframe Parity**: `background.js` injects `page-bridge.js` (`MAIN`) and `["layout-core.js", "content.js"]` with `allFrames: true` + `matchOriginAsFallback: true` (with graceful fallback).
+
+### What's New in v11.0
+- **Standalone HTML+CSS Component Copy (`#nd-copy-standalone-btn` & Quick Pill)**: Walks up to 500 DOM nodes, diffs computed styles against a cached tag baseline (dropping defaults & inherited values), captures `::before`/`::after` rules, normalizes `position: fixed/sticky` to `relative`, strips framework/event attributes, and emits a deduplicated `<style>...</style>` + HTML snippet.
+- **1-Click `Copy SVG` (`#nd-ctx-copy-svg` & `#nd-copy-svg-btn`)**: Appears automatically on `<svg>` elements or containers holding an `<svg>`, resolving `currentColor` to the live computed color for direct paste into Figma, Framer, Paper, or code.
+- **CSS State Cycling (`Default | Hover | Focus | Active | Disabled`)**: Scans same-origin stylesheets for pseudo-state rules matching the inspected element and renders a `States` segmented bar in the Sidebar to preview and revert states cleanly.
+- **Live Verify Loop in Comments Drawer (`#nd-verify-btn`)**: Auto-verifies pinned annotations against live DOM computed styles on drawer open and on click, displaying crisp `✓ Applied`, `○ Pending`, or `✕ Missing` badges.
+- **Inline WCAG Contrast Badge & 1-Click Token Match Pill**: Computes live WCAG contrast (`AAA` / `AA` / `Fail`) against effective ancestor backgrounds next to Text Color and offers 1-click `≈ --token` pills on Text & Fill colors to switch raw values to `var(--token)`.
+
+### What's New in v11.1
+- **Standalone HTML+CSS Auto-Background Wrapper & Framework Noise Stripping**: Automatically walks up ancestors when a copied root element has a transparent background to emit a clean `body { margin: 24px; background: <bgColor>; }` preview wrapper (so dark-mode components render visibly when pasted into a blank `.html` file), and strips noisy Angular/Google/framework attributes (`jslog`, `cdk-*`, `cdkoverlayorigin`, `mat-*`, `matbadgeposition`, `maticonbutton`, `gemmenutrigger`, `periodictabletrigger`, `gemtooltipposition`, `xapfileselectordropzone`, `tooltipanchorposition`, `trace`, `atmentions`, `glassmenutheme`, `data-mat-*`, `data-test-id`, `data-gramm`, `data-node-type`).
+- **Streamlined Quick Pill vs. Sidebar `Code` Tab**: Keeps Standalone HTML+CSS Copy (`#nd-pill-copy-standalone`) cleanly in the Quick Pill while removing the duplicate button from the Sidebar `Code` tab (retaining icon-only `Copy Code` and `Copy SVG` when an SVG is present).
+- **Single-Line Translucent Right-Edge Fade on Color Variable Triggers**: Prevents long `var(--...)` names from wrapping inside `.nd-cp-trigger` (`white-space: nowrap; overflow: hidden; max-width: 178px;`) and applies a smooth right-edge SVG alpha `mask-image` fade instead of `...` ellipsis (zero CSS gradients).
+- **Quick Pill `States` Dropdown (`#nd-pill-states-btn`)**: Renders a compact `State` dropdown directly in the Quick Pill for interactive or stateful elements, opening `#nd-select-menu` (`Default | Hover | Focus | Focus-Visible | Active | Disabled`) to preview CSS states live with Cobalt active highlighting and full Sidebar sync.
+- **Cross-Origin CSS Reader (`NUDGE_FETCH_STYLESHEET`)**: `background.js` caches up to 30 public cross-origin stylesheets locally on demand when `sheet.cssRules` throws a CORS `SecurityError`, enabling live pseudo-state detection and preview on sites served from external CDNs.
+
+## What's New in v11.5.0
+- **VS Code-Style File Sub-Tabs & Fidelity Indicator (Sidebar Code Tab)**: Split standalone component preview into compact **`HTML`** (`component.html`), **`CSS`** (`styles.css`), **`States`** (`states.css`), **`Tokens`** (`tokens.css`), and **`JS`** (`toggle.js`, auto-hidden when unused) sub-tabs with **Copy Tab** and **Copy All** actions plus a live **`Fidelity` / `Approx` / `Raster`** badge.
+- **Tier-1–4 Standalone Component Copy Upgrades**:
+  - Runtime `CSS.registerProperty` and `document.fonts` bridge hooks (`page-bridge.js` -> `tokens.css`).
+  - Automatic `isolation: isolate` on `.nd-c0` for negative `z-index` / positioned pseudo-elements plus a minimal box-sizing/button reset.
+  - `@property`, `@font-face` extraction with relative `url(...)` absolutization, `img.currentSrc` preservation, and `<svg><use href="#id">` symbol inlining into hidden `<defs>`.
+  - Shadow DOM (`rootEl.getRootNode()`, descendant `shadowRoot`) and `adoptedStyleSheets` stylesheet traversal.
+  - `@starting-style`, `@container`, `prefers-color-scheme`, `prefers-reduced-motion`, `[data-theme]` preservation, and explicit `/* MISSING: --x */` diagnostics in `:root`.
+  - Dynamic `width: fit-content` sizing for text-driven buttons/links, `lang` preservation, and i18n/platform CSS capture (`direction`, `writing-mode`, `user-select`, `-webkit-font-smoothing`, `font-variant-numeric`, `font-feature-settings`, `color-scheme`, `overflow-wrap`, `text-overflow`).
+- **State-Leak & Relay Hardening**: Eliminated stale `Remove` intent leakage on Sidebar **Pin Tweaks**, added cross-element tweak ownership guards in `savePopover()`, completed iframe `UPDATE_ANNOTATION` relay (`comment`, `intent`, `tweaks`, `beforeComputed`), and ensured `deleteAnnotation()` fully clears `tweakSession` and state preview.
