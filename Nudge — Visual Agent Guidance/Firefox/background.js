@@ -1,42 +1,56 @@
-// Nudge v6.0 — Firefox Background Script (MV3, Cross-Origin Iframe Relay + MAIN-World Component Bridge)
+// Nudge v10.4 — Firefox Background Script (MV3, Cross-Origin Iframe Relay + MAIN-World Component Bridge + Always On Browse Auto-Start)
 const api = typeof browser !== "undefined" ? browser : chrome;
 
-async function injectAllFrames(tabId) {
-  // 1. Inject MAIN-world component detector bridge (React/Vue/Svelte/Angular/Astro)
-  try {
-    await api.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      world: "MAIN",
-      files: ["page-bridge.js"],
-    });
-  } catch (_) {}
-
-  // 2. Inject Nudge UI into all frames (including sandboxed/srcdoc iframes on Firefox 128+)
+async function execAcrossFrames(tabId, opts) {
   try {
     await api.scripting.executeScript({
       target: { tabId, allFrames: true },
       matchOriginAsFallback: true,
-      files: ["content.js"],
+      ...opts,
     });
-    return;
+    return true;
   } catch (_) {}
 
   try {
     await api.scripting.executeScript({
       target: { tabId, allFrames: true },
-      files: ["content.js"],
+      ...opts,
     });
-    return;
+    return true;
   } catch (_) {}
 
   try {
     await api.scripting.executeScript({
       target: { tabId },
-      files: ["content.js"],
+      ...opts,
     });
+    return true;
   } catch (err) {
     console.error("[Nudge] Injection failed:", err);
+    return false;
   }
+}
+
+async function injectAllFrames(tabId, options = {}) {
+  // 1. Inject MAIN-world component detector bridge (React/Vue/Svelte/Angular/Astro) into all frames including sandboxed/srcdoc
+  await execAcrossFrames(tabId, {
+    world: "MAIN",
+    files: ["page-bridge.js"],
+  });
+
+  // 2. If auto-started by Always On, flag all frames to boot in Browse mode so normal page clicks are never intercepted
+  if (options && options.autoStart) {
+    await execAcrossFrames(tabId, {
+      func: () => {
+        window.__NUDGE_AUTO_START__ = true;
+      },
+    });
+  }
+
+  // 3. Inject Nudge UI into all frames (including sandboxed/srcdoc iframes on Firefox 128+)
+  await execAcrossFrames(tabId, {
+    files: ["layout-core.js", "content.js"],
+  });
 }
 
 async function toggleNudge(tab) {
@@ -61,7 +75,7 @@ async function toggleNudge(tab) {
     if (response && response.ok) return;
   } catch (_) {}
 
-  await injectAllFrames(tab.id);
+  await injectAllFrames(tab.id, { autoStart: false });
 }
 
 api.action.onClicked.addListener((tab) => {
@@ -100,7 +114,10 @@ api.runtime.onMessage.addListener((msg, sender) => {
     if (globalThis.__nudgeFontCache.has(fam)) {
       return Promise.resolve({ ok: true, b64: globalThis.__nudgeFontCache.get(fam) });
     }
-    const cssUrl = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(fam).replace(/%20/g, "+") + ":wght@400;600&display=swap";
+    const cssUrl =
+      "https://fonts.googleapis.com/css2?family=" +
+      encodeURIComponent(fam).replace(/%20/g, "+") +
+      ":wght@400;600&display=swap";
     return fetch(cssUrl)
       .then((r) => r.text())
       .then((cssText) => {
@@ -130,4 +147,37 @@ api.runtime.onMessage.addListener((msg, sender) => {
       })
       .catch(() => ({ ok: false }));
   }
+
+  if (msg.type === "NUDGE_SET_ALWAYS_ON") {
+    const enabled = Boolean(msg.enabled);
+    const persist = () =>
+      api.storage && api.storage.local
+        ? api.storage.local.set({ nudge_always_on: enabled }).then(() => ({ ok: true, enabled }))
+        : Promise.resolve({ ok: true, enabled });
+    if (enabled && api.permissions && typeof api.permissions.request === "function") {
+      return api.permissions
+        .request({ origins: ["<all_urls>"] })
+        .catch(() => true)
+        .then(() => persist())
+        .catch(() => ({ ok: true, enabled }));
+    }
+    return persist().catch(() => ({ ok: true, enabled }));
+  }
 });
+
+if (api.tabs && api.tabs.onUpdated) {
+  api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status !== "complete") return;
+    const url = (tab && tab.url) || "";
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+    if (!api.storage || !api.storage.local) return;
+    api.storage.local
+      .get("nudge_always_on")
+      .then((res) => {
+        if (res && res.nudge_always_on) {
+          injectAllFrames(tabId, { autoStart: true });
+        }
+      })
+      .catch(() => {});
+  });
+}

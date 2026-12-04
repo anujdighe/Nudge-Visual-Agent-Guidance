@@ -1,40 +1,71 @@
-// Nudge v9.2.2 — Chrome MV3 Service Worker (All-Frames Injection + Iframe Relay + CSP-Safe Font Cache)
+// Nudge v10.4 — Chrome MV3 Service Worker (All-Frames + Srcdoc Iframe Parity + CSP-Safe Font Cache + Always On Browse Auto-Start)
 const fontCache = new Map();
 
-async function injectAllFrames(tabId) {
-  // 1. Inject universal framework bridge in MAIN world
+async function execAcrossFrames(tabId, opts) {
   try {
     await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      files: ["page-bridge.js"],
-      world: "MAIN",
+      matchOriginAsFallback: true,
+      ...opts,
     });
-  } catch (_) {
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ["page-bridge.js"],
-        world: "MAIN",
-      });
-    } catch (_) {}
-  }
+    return true;
+  } catch (_) {}
 
-  // 2. Inject Nudge content UI in ISOLATED world across all frames
   try {
     await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
-      files: ["content.js"],
+      ...opts,
     });
-  } catch (_) {
+    return true;
+  } catch (_) {}
+
+  try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ["content.js"],
+      ...opts,
+    });
+    return true;
+  } catch (err) {
+    console.error("[Nudge] Injection failed:", err);
+    return false;
+  }
+}
+
+async function injectAllFrames(tabId, options = {}) {
+  // 1. Inject universal framework bridge in MAIN world across all frames (including sandboxed/srcdoc)
+  await execAcrossFrames(tabId, {
+    world: "MAIN",
+    files: ["page-bridge.js"],
+  });
+
+  // 2. If auto-started by Always On, flag all frames to boot in Browse mode so normal page clicks are never intercepted
+  if (options && options.autoStart) {
+    await execAcrossFrames(tabId, {
+      func: () => {
+        window.__NUDGE_AUTO_START__ = true;
+      },
     });
   }
+
+  // 3. Inject Nudge layout-core + content UI in ISOLATED world across all frames (including sandboxed/srcdoc)
+  await execAcrossFrames(tabId, {
+    files: ["layout-core.js", "content.js"],
+  });
 }
 
 async function toggleNudge(tab) {
   if (!tab || !tab.id) return;
+
+  const url = tab.url || "";
+  if (
+    url.startsWith("chrome:") ||
+    url.startsWith("chrome-extension:") ||
+    url.startsWith("edge:") ||
+    url.startsWith("about:")
+  ) {
+    return;
+  }
+
   try {
     const response = await chrome.tabs.sendMessage(
       tab.id,
@@ -44,7 +75,7 @@ async function toggleNudge(tab) {
     if (response && response.ok) return;
   } catch (_) {}
 
-  await injectAllFrames(tab.id);
+  await injectAllFrames(tab.id, { autoStart: false });
 }
 
 chrome.action.onClicked.addListener((tab) => {
@@ -128,4 +159,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(() => sendResponse({ ok: false }));
     return true;
   }
+
+  if (msg.type === "NUDGE_SET_ALWAYS_ON") {
+    const enabled = Boolean(msg.enabled);
+    const persist = () =>
+      chrome.storage && chrome.storage.local
+        ? chrome.storage.local.set({ nudge_always_on: enabled }).then(() => ({ ok: true, enabled }))
+        : Promise.resolve({ ok: true, enabled });
+    if (enabled && chrome.permissions && typeof chrome.permissions.request === "function") {
+      chrome.permissions
+        .request({ origins: ["<all_urls>"] })
+        .catch(() => true)
+        .then(() => persist())
+        .then((res) => sendResponse(res))
+        .catch(() => sendResponse({ ok: true, enabled }));
+      return true;
+    }
+    persist()
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: true, enabled }));
+    return true;
+  }
 });
+
+if (chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status !== "complete") return;
+    const url = (tab && tab.url) || "";
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+    if (!chrome.storage || !chrome.storage.local) return;
+    chrome.storage.local
+      .get("nudge_always_on")
+      .then((res) => {
+        if (res && res.nudge_always_on) {
+          injectAllFrames(tabId, { autoStart: true });
+        }
+      })
+      .catch(() => {});
+  });
+}
