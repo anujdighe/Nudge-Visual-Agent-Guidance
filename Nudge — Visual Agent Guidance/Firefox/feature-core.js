@@ -1,5 +1,5 @@
 /**
- * Nudge v11.5 — Standalone Pure-Logic Feature Module (DOM-free)
+ * Nudge v11.10.0 — Standalone Pure-Logic Feature Module (DOM-free)
  *
  * Exposes:
  *   A. WCAG Contrast & Token Conformance
@@ -56,15 +56,279 @@
     return Number.isFinite(num) ? clampAlpha(num) : NaN;
   }
 
+  function parseAngleDeg(token) {
+    const raw = String(token || "").trim().toLowerCase();
+    if (!raw) return NaN;
+    if (raw === "none") return 0;
+    const m = raw.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i);
+    if (!m) return NaN;
+    const num = parseFloat(m[1]);
+    if (!Number.isFinite(num)) return NaN;
+    const unit = (m[2] || "deg").toLowerCase();
+    if (unit === "rad") return num * (180 / Math.PI);
+    if (unit === "grad") return num * 0.9;
+    if (unit === "turn") return num * 360;
+    return num;
+  }
+
+  function parseUnitIntervalOrPercent(token, maxForPercent, clampMin, clampMax) {
+    const raw = String(token || "").trim().toLowerCase();
+    if (!raw) return NaN;
+    if (raw === "none") return 0;
+    const isPct = raw.endsWith("%");
+    const numStr = isPct ? raw.slice(0, -1) : raw;
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(numStr)) return NaN;
+    const num = parseFloat(numStr);
+    if (!Number.isFinite(num)) return NaN;
+    let val = isPct ? (num / 100) * maxForPercent : num;
+    if (typeof clampMin === "number") val = Math.max(clampMin, val);
+    if (typeof clampMax === "number") val = Math.min(clampMax, val);
+    return val;
+  }
+
+  function hslToRgb(hDeg, sPct, lPct) {
+    const h = ((hDeg % 360) + 360) % 360;
+    const s = Math.max(0, Math.min(100, sPct)) / 100;
+    const l = Math.max(0, Math.min(100, lPct)) / 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r1 = 0;
+    let g1 = 0;
+    let b1 = 0;
+    if (h < 60) {
+      r1 = c;
+      g1 = x;
+    } else if (h < 120) {
+      r1 = x;
+      g1 = c;
+    } else if (h < 180) {
+      g1 = c;
+      b1 = x;
+    } else if (h < 240) {
+      g1 = x;
+      b1 = c;
+    } else if (h < 300) {
+      r1 = x;
+      b1 = c;
+    } else {
+      r1 = c;
+      b1 = x;
+    }
+    return {
+      r: clampByte((r1 + m) * 255),
+      g: clampByte((g1 + m) * 255),
+      b: clampByte((b1 + m) * 255),
+    };
+  }
+
+  function linearToSrgbChannel(c) {
+    const clamped = Math.max(0, Math.min(1, c));
+    return clamped <= 0.0031308
+      ? 12.92 * clamped
+      : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  }
+
+  function srgbChannelToLinear(c255) {
+    const c = clampByte(c255) / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+
+  function oklabToSrgb(L, a, b) {
+    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+    const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+
+    const l = l_ * l_ * l_;
+    const m = m_ * m_ * m_;
+    const s = s_ * s_ * s_;
+
+    const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    const lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+
+    return {
+      r: clampByte(linearToSrgbChannel(lr) * 255),
+      g: clampByte(linearToSrgbChannel(lg) * 255),
+      b: clampByte(linearToSrgbChannel(lb) * 255),
+    };
+  }
+
+  function srgbToOklab(r, g, b) {
+    const lr = srgbChannelToLinear(r);
+    const lg = srgbChannelToLinear(g);
+    const lb = srgbChannelToLinear(b);
+
+    const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+    const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+    const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+
+    return {
+      L: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+      a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+      b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    };
+  }
+
+  function srgbToOklch(r, g, b) {
+    const lab = srgbToOklab(r, g, b);
+    const C = Math.hypot(lab.a, lab.b);
+    const achromatic = C < 1e-4;
+    let H = achromatic ? 0 : Math.atan2(lab.b, lab.a) * (180 / Math.PI);
+    if (H < 0) H += 360;
+    return { L: lab.L, C, H, achromatic };
+  }
+
   /**
-   * Parse CSS color string (#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), transparent)
+   * Convert sRGB (0..255) + optional alpha (0..1) into a CSS Color 4 oklch() string.
+   * Example: oklch(0.62 0.21 259) or oklch(0.62 0.21 259 / 0.8)
+   */
+  function rgbaToOklchString(r, g, b, a) {
+    const cr = clampByte(r);
+    const cg = clampByte(g);
+    const cb = clampByte(b);
+    const alpha = a === undefined || a === null ? 1 : clampAlpha(a);
+    const lch = srgbToOklch(cr, cg, cb);
+    const L = Number(Math.max(0, Math.min(1, lch.L)).toFixed(3));
+    const C = lch.achromatic ? 0 : Number(Math.max(0, lch.C).toFixed(3));
+    const H = lch.achromatic ? 0 : Number((((lch.H % 360) + 360) % 360).toFixed(1));
+    const alphaRounded = Math.round(alpha * 100) / 100;
+    if (alphaRounded < 1) {
+      return `oklch(${L} ${C} ${H} / ${alphaRounded})`;
+    }
+    return `oklch(${L} ${C} ${H})`;
+  }
+
+  /**
+   * Convert sRGB (0..255) + optional alpha (0..1) into an hsl()/hsla() string.
+   */
+  function rgbaToHslString(r, g, b, a) {
+    const rn = clampByte(r) / 255;
+    const gn = clampByte(g) / 255;
+    const bn = clampByte(b) / 255;
+    const alpha = a === undefined || a === null ? 1 : clampAlpha(a);
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    let hs = 0;
+    let ss = 0;
+    if (max !== min) {
+      const d = max - min;
+      ss = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === rn) hs = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
+      else if (max === gn) hs = ((bn - rn) / d + 2) * 60;
+      else hs = ((rn - gn) / d + 4) * 60;
+    }
+    const hDeg = Math.round(((hs % 360) + 360) % 360);
+    const sPct = Math.round(ss * 100);
+    const lPct = Math.round(l * 100);
+    const alphaRounded = Math.round(alpha * 100) / 100;
+    return alphaRounded < 1
+      ? `hsla(${hDeg}, ${sPct}%, ${lPct}%, ${alphaRounded})`
+      : `hsl(${hDeg}, ${sPct}%, ${lPct}%)`;
+  }
+
+  function splitTopLevelCommas(str) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      const ch = str[i];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        out.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+
+  function splitTopLevelSpaces(str) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      const ch = str[i];
+      if (ch === "(") {
+        depth += 1;
+        cur += ch;
+      } else if (ch === ")") {
+        depth = Math.max(0, depth - 1);
+        cur += ch;
+      } else if (/\s/.test(ch) && depth === 0) {
+        if (cur) {
+          out.push(cur);
+          cur = "";
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  function parseColorMixStop(rawStop) {
+    const tokens = splitTopLevelSpaces(String(rawStop || "").trim());
+    if (tokens.length === 1) {
+      return { colorStr: tokens[0], pct: null };
+    }
+    if (tokens.length === 2) {
+      const pctRe = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/;
+      const m0 = tokens[0].match(pctRe);
+      const m1 = tokens[1].match(pctRe);
+      if (m1 && !m0) {
+        const pct = parseFloat(m1[1]);
+        return Number.isFinite(pct) && pct >= 0 && pct <= 100
+          ? { colorStr: tokens[0], pct }
+          : null;
+      }
+      if (m0 && !m1) {
+        const pct = parseFloat(m0[1]);
+        return Number.isFinite(pct) && pct >= 0 && pct <= 100
+          ? { colorStr: tokens[1], pct }
+          : null;
+      }
+    }
+    return null;
+  }
+
+  function interpolateHue(h1Raw, h2Raw, w1, w2, method) {
+    let h1 = ((h1Raw % 360) + 360) % 360;
+    let h2 = ((h2Raw % 360) + 360) % 360;
+    const diff = h2 - h1;
+    if (method === "longer") {
+      if (diff > 0 && diff < 180) h1 += 360;
+      else if (diff > -180 && diff <= 0) h2 += 360;
+    } else if (method === "increasing") {
+      if (h2 < h1) h2 += 360;
+    } else if (method === "decreasing") {
+      if (h1 < h2) h1 += 360;
+    } else {
+      // shorter (CSS default)
+      if (diff > 180) h1 += 360;
+      else if (diff < -180) h2 += 360;
+    }
+    return (((h1 * w1 + h2 * w2) % 360) + 360) % 360;
+  }
+
+  /**
+   * Parse CSS color string (#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(),
+   * hsl(), hsla(), oklch(), oklab(), color-mix(), transparent)
    * into { r, g, b, a }. Returns null if invalid.
    *
    * @param {string} str
+   * @param {number} [_depth]
    * @returns {{ r: number, g: number, b: number, a: number } | null}
    */
-  function parseColorRgba(str) {
+  function parseColorRgba(str, _depth) {
     if (typeof str !== "string") return null;
+    const depth = _depth || 0;
+    if (depth > 6) return null;
     const s = str.trim().toLowerCase();
     if (!s) return null;
 
@@ -93,6 +357,176 @@
       }
 
       return null;
+    }
+
+    // color-mix(in srgb|oklch|oklab [hue-method], color1 [p1%], color2 [p2%])
+    if (s.startsWith("color-mix(") && s.endsWith(")")) {
+      const inner = s.slice("color-mix(".length, -1).trim();
+      const args = splitTopLevelCommas(inner);
+      if (args.length !== 3) return null;
+
+      const spaceMatch = args[0].match(
+        /^in\s+(srgb|oklch|oklab)(?:\s+(shorter|longer|increasing|decreasing)\s+hue)?$/i
+      );
+      if (!spaceMatch) return null;
+      const space = spaceMatch[1].toLowerCase();
+      const hueMethod = (spaceMatch[2] || "shorter").toLowerCase();
+
+      const stop1 = parseColorMixStop(args[1]);
+      const stop2 = parseColorMixStop(args[2]);
+      if (!stop1 || !stop2) return null;
+
+      const c1 = parseColorRgba(stop1.colorStr, depth + 1);
+      const c2 = parseColorRgba(stop2.colorStr, depth + 1);
+      if (!c1 || !c2) return null;
+
+      let p1 = stop1.pct;
+      let p2 = stop2.pct;
+      if (p1 === null && p2 === null) {
+        p1 = 50;
+        p2 = 50;
+      } else if (p1 === null) {
+        p1 = 100 - p2;
+      } else if (p2 === null) {
+        p2 = 100 - p1;
+      }
+
+      const sum = p1 + p2;
+      if (!Number.isFinite(sum) || sum <= 0) return null;
+      const alphaMult = sum < 100 ? sum / 100 : 1;
+      const w1 = p1 / sum;
+      const w2 = p2 / sum;
+      const pmAlpha = c1.a * w1 + c2.a * w2;
+      const outAlpha = clampAlpha(pmAlpha * alphaMult);
+      if (pmAlpha <= 0) {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+
+      const ew1 = (c1.a * w1) / pmAlpha;
+      const ew2 = (c2.a * w2) / pmAlpha;
+
+      if (space === "srgb") {
+        return {
+          r: clampByte(c1.r * ew1 + c2.r * ew2),
+          g: clampByte(c1.g * ew1 + c2.g * ew2),
+          b: clampByte(c1.b * ew1 + c2.b * ew2),
+          a: outAlpha,
+        };
+      }
+
+      if (space === "oklab") {
+        const lab1 = srgbToOklab(c1.r, c1.g, c1.b);
+        const lab2 = srgbToOklab(c2.r, c2.g, c2.b);
+        const rgb = oklabToSrgb(
+          lab1.L * ew1 + lab2.L * ew2,
+          lab1.a * ew1 + lab2.a * ew2,
+          lab1.b * ew1 + lab2.b * ew2
+        );
+        return { r: rgb.r, g: rgb.g, b: rgb.b, a: outAlpha };
+      }
+
+      // space === "oklch"
+      const lch1 = srgbToOklch(c1.r, c1.g, c1.b);
+      const lch2 = srgbToOklch(c2.r, c2.g, c2.b);
+      const L = lch1.L * ew1 + lch2.L * ew2;
+      const C = lch1.C * ew1 + lch2.C * ew2;
+      let H = 0;
+      if (lch1.achromatic && lch2.achromatic) {
+        H = 0;
+      } else if (lch1.achromatic) {
+        H = lch2.H;
+      } else if (lch2.achromatic) {
+        H = lch1.H;
+      } else {
+        H = interpolateHue(lch1.H, lch2.H, ew1, ew2, hueMethod);
+      }
+      const rad = H * (Math.PI / 180);
+      const rgb = oklabToSrgb(L, C * Math.cos(rad), C * Math.sin(rad));
+      return { r: rgb.r, g: rgb.g, b: rgb.b, a: outAlpha };
+    }
+
+    // hsl() / hsla()
+    const hslMatch = s.match(/^hsla?\(([^)]+)\)$/);
+    if (hslMatch) {
+      const inner = hslMatch[1].trim();
+      let hslParts;
+      let alphaPart = null;
+
+      if (inner.includes(",")) {
+        const parts = inner.split(",").map((p) => p.trim());
+        if (parts.length !== 3 && parts.length !== 4) return null;
+        hslParts = parts.slice(0, 3);
+        if (parts.length === 4) alphaPart = parts[3];
+      } else {
+        const slashSplit = inner.split("/");
+        if (slashSplit.length > 2) return null;
+        hslParts = slashSplit[0].trim().split(/\s+/);
+        if (hslParts.length !== 3) return null;
+        if (slashSplit.length === 2) alphaPart = slashSplit[1].trim();
+      }
+
+      const h = parseAngleDeg(hslParts[0]);
+      const sat = parseUnitIntervalOrPercent(hslParts[1], 100, 0, 100);
+      const lig = parseUnitIntervalOrPercent(hslParts[2], 100, 0, 100);
+      if (Number.isNaN(h) || Number.isNaN(sat) || Number.isNaN(lig)) return null;
+
+      let a = 1;
+      if (alphaPart !== null) {
+        a = parseAlphaChannel(alphaPart);
+        if (Number.isNaN(a)) return null;
+      }
+
+      const rgb = hslToRgb(h, sat, lig);
+      return { r: rgb.r, g: rgb.g, b: rgb.b, a };
+    }
+
+    // oklch(L C H [/ A])
+    const oklchMatch = s.match(/^oklch\(([^)]+)\)$/);
+    if (oklchMatch) {
+      const inner = oklchMatch[1].trim();
+      const slashSplit = inner.split("/");
+      if (slashSplit.length > 2) return null;
+      const parts = slashSplit[0].trim().split(/\s+/);
+      if (parts.length !== 3) return null;
+
+      const L = parseUnitIntervalOrPercent(parts[0], 1, 0, 1);
+      const C = parseUnitIntervalOrPercent(parts[1], 0.4, 0, undefined);
+      const H = parseAngleDeg(parts[2]);
+      if (Number.isNaN(L) || Number.isNaN(C) || Number.isNaN(H)) return null;
+
+      let alpha = 1;
+      if (slashSplit.length === 2) {
+        alpha = parseAlphaChannel(slashSplit[1].trim());
+        if (Number.isNaN(alpha)) return null;
+      }
+
+      const rad = H * (Math.PI / 180);
+      const rgb = oklabToSrgb(L, C * Math.cos(rad), C * Math.sin(rad));
+      return { r: rgb.r, g: rgb.g, b: rgb.b, a: alpha };
+    }
+
+    // oklab(L a b [/ A])
+    const oklabMatch = s.match(/^oklab\(([^)]+)\)$/);
+    if (oklabMatch) {
+      const inner = oklabMatch[1].trim();
+      const slashSplit = inner.split("/");
+      if (slashSplit.length > 2) return null;
+      const parts = slashSplit[0].trim().split(/\s+/);
+      if (parts.length !== 3) return null;
+
+      const L = parseUnitIntervalOrPercent(parts[0], 1, 0, 1);
+      const aChan = parseUnitIntervalOrPercent(parts[1], 0.4, undefined, undefined);
+      const bChan = parseUnitIntervalOrPercent(parts[2], 0.4, undefined, undefined);
+      if (Number.isNaN(L) || Number.isNaN(aChan) || Number.isNaN(bChan)) return null;
+
+      let alpha = 1;
+      if (slashSplit.length === 2) {
+        alpha = parseAlphaChannel(slashSplit[1].trim());
+        if (Number.isNaN(alpha)) return null;
+      }
+
+      const rgb = oklabToSrgb(L, aChan, bChan);
+      return { r: rgb.r, g: rgb.g, b: rgb.b, a: alpha };
     }
 
     const fnMatch = s.match(/^rgba?\(([^)]+)\)$/);
@@ -1465,7 +1899,14 @@
     return { rules, keyframes, properties, fontFaces };
   }
 
-  function splitSelectorList(selectorText) {
+  /**
+   * Parenthesis-depth-aware top-level CSS selector splitter so :is(.a, .b):hover
+   * and :where(button, a):focus-visible are never mangled.
+   *
+   * @param {string} selText
+   * @returns {string[]}
+   */
+  function splitTopLevelSelectors(selectorText) {
     if (typeof selectorText !== "string") return [];
     const out = [];
     let cur = "";
@@ -1509,6 +1950,8 @@
     if (cur.trim()) out.push(cur.trim());
     return out;
   }
+
+  const splitSelectorList = splitTopLevelSelectors;
 
   /**
    * Expand :is(...) and :where(...) wrappers into concrete selector branches
@@ -2631,8 +3074,192 @@
     };
   }
 
+
+  // ---------------------------------------------------------------------------
+  // 14. v11.10.0 Source Path Normalizer (React / Next.js / Vite / Turbopack)
+  // ---------------------------------------------------------------------------
+  function normalizeSourcePath(rawPath) {
+    if (!rawPath || typeof rawPath !== "string") return "";
+    let s = rawPath.trim();
+    if (!s) return "";
+    if ((s.startsWith("(") && s.endsWith(")")) || (s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+      s = s.slice(1, -1).trim();
+    }
+    if (!s || /^<anonymous>$/i.test(s) || /^(chrome-extension|moz-extension|safari-extension|about|blob|data|node):/i.test(s)) {
+      return "";
+    }
+
+    // Extract optional trailing :line or :line:col before stripping query params
+    let lineSuffix = "";
+    const locMatch = s.match(/:(\d+)(?::\d+)?$/);
+    if (locMatch) {
+      lineSuffix = ":" + locMatch[1];
+      s = s.slice(0, locMatch.index);
+    }
+
+    // Strip query string and hash
+    s = s.replace(/[?#].*$/, "");
+    // Normalize Windows slashes
+    s = s.replace(/\\/g, "/");
+
+    // Strip bundler & origin prefixes iteratively
+    let prev = "";
+    let guard = 0;
+    while (s !== prev && guard < 8) {
+      prev = s;
+      guard++;
+      s = s
+        .replace(/^turbopack:\/\/\/\[project\]\//i, "")
+        .replace(/^turbopack:\/\/\//i, "")
+        .replace(/^webpack-internal:\/\/\/\.\//i, "")
+        .replace(/^webpack-internal:\/\/\//i, "")
+        .replace(/^webpack:\/\/\/\.\//i, "")
+        .replace(/^webpack:\/\/\//i, "")
+        .replace(/^file:\/\/\/?/i, "")
+        .replace(/^https?:\/\/[^/]+\//i, "")
+        .replace(/^\/?@fs\//i, "")
+        .replace(/^\.\//, "");
+    }
+
+    // Filter out dependency, Vite prebundle, and bundler internal paths
+    if (
+      !s ||
+      /(?:^|\/)node_modules\//i.test(s) ||
+      /(?:^|\/)\.vite\/deps\//i.test(s) ||
+      /^webpack\//i.test(s) ||
+      /^internal\//i.test(s) ||
+      /^react-dom/i.test(s)
+    ) {
+      return "";
+    }
+
+    // Trim absolute filesystem prefix to project-relative root when recognizable
+    const projMatch = s.match(/(?:^|\/)(src\/|app\/|pages\/|components\/|lib\/|routes\/|packages\/|features\/|modules\/|views\/)/);
+    if (projMatch) {
+      s = s.slice(projMatch.index + (projMatch[0].startsWith("/") ? 1 : 0));
+    } else {
+      s = s.replace(/^\/+/, "");
+    }
+
+    if (!s) return "";
+    return s + lineSuffix;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 15. v11.10.0 Human-Readable Element Label Formatter
+  // ---------------------------------------------------------------------------
+  const HUMAN_NOISE_CLASS_RE =
+    /^(?:_[a-z0-9]{5,}|css-[a-z0-9_-]{4,}|sc-[a-z0-9_-]{4,}|emotion-[a-z0-9_-]+|styled-[a-z0-9_-]+|jsx-[0-9]+|svelte-[a-z0-9]+|ng-tns-|ng-star-inserted|ng-trigger-|ng-animating|_ngcontent-|_nghost-|nudge-|[a-f0-9]{7,}|[a-z]{1,2}[0-9]{4,})$/i;
+
+  function cleanHumanText(val, maxLen = 32) {
+    if (!val || typeof val !== "string") return "";
+    const compact = val.replace(/\s+/g, " ").replace(/"/g, "'").trim();
+    if (!compact) return "";
+    return compact.length > maxLen ? compact.slice(0, maxLen - 1).trimEnd() + "…" : compact;
+  }
+
+  function pickCleanSemanticClass(classes) {
+    const list = Array.isArray(classes)
+      ? classes
+      : typeof classes === "string"
+      ? classes.split(/\s+/)
+      : [];
+    for (let i = 0; i < list.length; i++) {
+      let c = String(list[i] || "").trim().replace(/^\./, "");
+      if (!c || c.length > 42) continue;
+      if (HUMAN_NOISE_CLASS_RE.test(c)) continue;
+      // Strip CSS Modules hash suffix like Button_root__871cbca
+      if (/__[a-z0-9]{5,}$/i.test(c)) {
+        c = c.replace(/__[a-z0-9]{5,}$/i, "");
+      }
+      if (!c || HUMAN_NOISE_CLASS_RE.test(c)) continue;
+      return c;
+    }
+    return "";
+  }
+
+  function formatHumanElementLabel(info) {
+    const d = info && typeof info === "object" ? info : {};
+    const tag = String(d.tag || "element").toLowerCase();
+    const role = String(d.role || "").toLowerCase();
+    const inputType = String(d.type || "").toLowerCase();
+
+    const aria = cleanHumanText(d.ariaLabel, 32);
+    const placeholder = cleanHumanText(d.placeholder, 32);
+    const alt = cleanHumanText(d.alt, 32);
+    const nameAttr = cleanHumanText(d.name, 28);
+    const text = cleanHumanText(d.text, 32);
+
+    // Special SVG icon case
+    if (tag === "svg") {
+      if (aria) return `icon "${aria}" (svg)`;
+      return "icon (svg)";
+    }
+
+    let noun = tag;
+    if (role === "switch") noun = "switch";
+    else if (role === "checkbox" || (tag === "input" && inputType === "checkbox")) noun = "checkbox";
+    else if (role === "radio" || (tag === "input" && inputType === "radio")) noun = "radio";
+    else if (role === "tab") noun = "tab";
+    else if (role === "dialog" || tag === "dialog") noun = "dialog";
+    else if (role === "button" || tag === "button" || (tag === "input" && (inputType === "submit" || inputType === "button" || inputType === "reset"))) noun = "button";
+    else if (role === "link" || tag === "a") noun = "link";
+    else if (role === "heading" || /^h[1-6]$/.test(tag)) noun = "heading";
+    else if (tag === "img") noun = "image";
+    else if (tag === "input") noun = "input";
+    else if (tag === "textarea") noun = "textarea";
+    else if (tag === "select") noun = "select";
+    else if (tag === "nav" || role === "navigation") noun = "nav";
+    else if (tag === "header") noun = "header";
+    else if (tag === "footer") noun = "footer";
+    else if (tag === "main") noun = "main";
+    else if (tag === "aside") noun = "sidebar";
+    else if (tag === "form") noun = "form";
+    else if (tag === "section") noun = "section";
+    else if (tag === "article") noun = "article";
+    else if (tag === "ul" || tag === "ol") noun = "list";
+    else if (tag === "li") noun = "list item";
+    else if (tag === "p") noun = "paragraph";
+    else if (tag === "label") noun = "label";
+    else if (tag === "video") noun = "video";
+    else if (tag === "canvas") noun = "canvas";
+
+    let descriptor = "";
+    if (noun === "image") {
+      descriptor = alt || aria;
+    } else if (noun === "input" || noun === "textarea" || noun === "select") {
+      descriptor = aria || placeholder || nameAttr;
+    } else if (noun === "switch" || noun === "checkbox" || noun === "radio") {
+      descriptor = aria || text || nameAttr;
+    } else if (noun === "button" || noun === "link" || noun === "heading" || noun === "tab" || noun === "label") {
+      descriptor = text || aria;
+    } else if (noun === "section" || noun === "article" || noun === "nav" || noun === "dialog" || noun === "form" || noun === "header" || noun === "footer" || noun === "main" || noun === "sidebar") {
+      descriptor = aria || (text && text.length <= 28 ? text : "");
+    } else {
+      descriptor = aria || (text && text.length <= 28 ? text : "");
+    }
+
+    if (descriptor) {
+      return `${noun} "${descriptor}"`;
+    }
+
+    const rawId = typeof d.id === "string" ? d.id.trim() : "";
+    if (rawId && !HUMAN_NOISE_CLASS_RE.test(rawId) && rawId.length <= 32) {
+      return `${noun}#${rawId}`;
+    }
+
+    const cleanCls = pickCleanSemanticClass(d.classes);
+    if (cleanCls) {
+      return `${noun}.${cleanCls}`;
+    }
+
+    return noun;
+  }
+
   const api = Object.freeze({
     parseColorRgba,
+    rgbaToOklchString,
+    rgbaToHslString,
     relativeLuminance,
     contrastRatio,
     findClosestColorToken,
@@ -2648,6 +3275,9 @@
     extractComponentStateCss,
     absolutizeCssUrls,
     classifyComponentFidelity,
+    splitTopLevelSelectors,
+    normalizeSourcePath,
+    formatHumanElementLabel,
   });
 
   if (globalScope) {

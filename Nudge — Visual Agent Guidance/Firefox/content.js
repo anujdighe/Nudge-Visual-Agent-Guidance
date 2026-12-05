@@ -43,34 +43,52 @@
     return Math.max(0, Math.min(1, Math.round(n * 100) / 100));
   }
 
+  const hasExtStorage = Boolean(api && api.storage && api.storage.local);
+
   let initialSoundVolume = 0.7;
-  try {
-    const storedVol = window.localStorage && window.localStorage.getItem("nudgeSoundVolume");
-    if (storedVol !== null && storedVol !== "") {
-      initialSoundVolume = clampSoundVolume(parseFloat(storedVol));
-    }
-  } catch (_) {}
+  let initialSidebarSide = "right";
+  let initialPauseAnimations = false;
+  let initialOutputDetail = "standard";
+  if (!hasExtStorage) {
+    try {
+      const storedVol = window.localStorage && window.localStorage.getItem("nudgeSoundVolume");
+      if (storedVol !== null && storedVol !== "") {
+        initialSoundVolume = clampSoundVolume(parseFloat(storedVol));
+      }
+      const storedSide = window.localStorage && window.localStorage.getItem("nudgeSidebarSide");
+      if (storedSide === "left" || storedSide === "right") {
+        initialSidebarSide = storedSide;
+      }
+      const storedPause = window.localStorage && window.localStorage.getItem("nudgePauseAnimations");
+      if (storedPause === "true") {
+        initialPauseAnimations = true;
+      }
+      const storedDetail = window.localStorage && window.localStorage.getItem("nudgeOutputDetail");
+      if (storedDetail === "compact" || storedDetail === "standard" || storedDetail === "detailed") {
+        initialOutputDetail = storedDetail;
+      }
+    } catch (_) {}
+  }
 
   function normalizeSidebarSide(val) {
     return val === "left" ? "left" : "right";
   }
 
-  let initialSidebarSide = "right";
-  try {
-    const storedSide = window.localStorage && window.localStorage.getItem("nudgeSidebarSide");
-    if (storedSide === "left" || storedSide === "right") {
-      initialSidebarSide = storedSide;
-    }
-  } catch (_) {}
+  function normalizeOutputDetail(val) {
+    return val === "compact" || val === "detailed" ? val : "standard";
+  }
 
   const state = {
     active: true,
-    collapsed: true,
+    collapsed: IS_AUTO_START ? true : false,
     mode: IS_AUTO_START ? "browse" : "annotate", // "annotate" | "browse"
     theme: systemDarkMq && systemDarkMq.matches ? "dark" : "light",
     themeManual: false,
     soundEnabled: true,
     soundVolume: initialSoundVolume,
+    pauseAnimations: initialPauseAnimations,
+    outputDetail: initialOutputDetail,
+    multiSelectEls: [],
     drawerOpen: false,
     optionsOpen: false,
     command: "",
@@ -121,6 +139,20 @@
     const root = node.getRootNode && node.getRootNode();
     if (root && root.host && root.host.id === HOST_ID) return true;
     return false;
+  }
+
+  function deepElementFromPoint(x, y) {
+    if (typeof document.elementFromPoint !== "function") return null;
+    let el = document.elementFromPoint(x, y);
+    let depth = 0;
+    while (el && el.shadowRoot && typeof el.shadowRoot.elementFromPoint === "function" && depth < 12) {
+      if (el.id === HOST_ID || isOwnElement(el)) return el;
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el || isOwnElement(inner)) break;
+      el = inner;
+      depth++;
+    }
+    return el;
   }
 
 
@@ -422,16 +454,86 @@
     return chain.length ? { framework: "HTML", chain, source: "" } : null;
   }
 
+  function getElementSourceLocation(el, comp) {
+    const fc = (typeof globalThis !== "undefined" && globalThis.__NUDGE_FEATURE_CORE__) || null;
+    const norm = (raw) => {
+      if (!raw || typeof raw !== "string") return "";
+      const cleaned = fc && typeof fc.normalizeSourcePath === "function" ? fc.normalizeSourcePath(raw) : raw.trim();
+      return cleaned || "";
+    };
+    const fromComp = comp && (comp.sourceLocation || comp.source);
+    if (fromComp) {
+      const n = norm(fromComp);
+      if (n) return n;
+    }
+    if (el && typeof el.getAttribute === "function") {
+      const attrSrc = el.getAttribute("data-nudge-source");
+      if (attrSrc) {
+        const n = norm(attrSrc);
+        return n || attrSrc.trim();
+      }
+    }
+    return "";
+  }
+
+  function getKeyIdentifyingAttrs(el) {
+    if (!el || typeof el.getAttribute !== "function") return [];
+    const keys = ["data-testid", "aria-label", "role", "name"];
+    const out = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = el.getAttribute(k);
+      if (v && String(v).trim()) {
+        out.push(`${k}="${String(v).trim().replace(/"/g, "'")}"`);
+      }
+    }
+    return out;
+  }
+
+  function getHumanElementLabel(el) {
+    if (!el || el.nodeType !== 1) return "";
+    const fc = (typeof globalThis !== "undefined" && globalThis.__NUDGE_FEATURE_CORE__) || null;
+    if (!fc || typeof fc.formatHumanElementLabel !== "function") {
+      return getShortLabel(el);
+    }
+    const rawText = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+    return fc.formatHumanElementLabel({
+      tag: el.tagName ? el.tagName.toLowerCase() : "element",
+      role: el.getAttribute ? el.getAttribute("role") || "" : "",
+      type: el.getAttribute ? el.getAttribute("type") || "" : "",
+      text: rawText.slice(0, 60),
+      ariaLabel: el.getAttribute ? el.getAttribute("aria-label") || "" : "",
+      placeholder: el.getAttribute ? el.getAttribute("placeholder") || "" : "",
+      alt: el.getAttribute ? el.getAttribute("alt") || "" : "",
+      name: el.getAttribute ? el.getAttribute("name") || "" : "",
+      id: el.id || "",
+      classes: el.classList ? Array.from(el.classList) : [],
+    });
+  }
+
   function getElementSummary(el) {
     const rect = el.getBoundingClientRect();
-    const cs = window.getComputedStyle(el);
+    const cs = window.getComputedStyle(el) || {
+      display: "", position: "", width: "", height: "", flexDirection: "",
+      justifyContent: "", alignItems: "", gap: "", fontFamily: "", fontSize: "",
+      fontWeight: "", lineHeight: "", color: "", backgroundColor: "", padding: "",
+      margin: "", borderWidth: "", border: "", borderRadius: "", boxShadow: "",
+      opacity: "1", zIndex: "auto",
+    };
     const rawText = (el.innerText || el.textContent || "")
       .replace(/\s+/g, " ")
       .trim();
+    const comp = probeComponentInfo(el);
+    const sourceLocation = getElementSourceLocation(el, comp);
+    const humanLabel = getHumanElementLabel(el);
+    const keyAttrs = getKeyIdentifyingAttrs(el);
 
     return {
       tag: el.tagName.toLowerCase(),
       shortLabel: getShortLabel(el),
+      humanLabel,
+      sourceLocation,
+      keyAttrs,
       id: el.id || "",
       classes: getSemanticClasses(el).slice(0, 10),
       ariaLabel:
@@ -440,7 +542,7 @@
         el.getAttribute("alt") ||
         "",
       text: rawText.length > 180 ? rawText.slice(0, 180) + "…" : rawText,
-      component: probeComponentInfo(el),
+      component: comp,
       htmlSnippet: getCleanOuterHtml(el),
       jsSignals: getJsSignals(el),
       rect: {
@@ -495,6 +597,21 @@
 
 
   const FREEZE_STYLE_ID = "nudge-freeze-animations-style";
+  const pausedWebAnimations = new Set();
+  const pausedVideos = new Set();
+
+  function isAnimationInsideHost(anim) {
+    try {
+      const target = anim && anim.effect && anim.effect.target;
+      if (!target) return false;
+      if (isOwnElement(target)) return true;
+      if (typeof target.closest === "function" && target.closest("#" + HOST_ID)) return true;
+      const host = document.getElementById(HOST_ID);
+      if (host && (host === target || (typeof host.contains === "function" && host.contains(target)))) return true;
+    } catch (_) {}
+    return false;
+  }
+
   function applyFreezeState(frozen) {
     let styleEl = document.getElementById(FREEZE_STYLE_ID);
     if (frozen) {
@@ -505,14 +622,45 @@
           "*:not(#nudge-shadow-host), *:not(#nudge-shadow-host)::before, *:not(#nudge-shadow-host)::after { animation-play-state: paused !important; transition: none !important; }";
         (document.head || document.documentElement).appendChild(styleEl);
       }
+      if (typeof document.getAnimations === "function") {
+        try {
+          const anims = document.getAnimations();
+          for (let i = 0; i < anims.length; i++) {
+            const anim = anims[i];
+            if (anim && anim.playState === "running" && !isAnimationInsideHost(anim)) {
+              try {
+                anim.pause();
+                pausedWebAnimations.add(anim);
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
+      }
       document.querySelectorAll("video").forEach((v) => {
-        try { if (!v.paused) { v.dataset.nudgeWasPlaying = "1"; v.pause(); } } catch (_) {}
+        try {
+          if (!v.paused && !v.ended) {
+            v.pause();
+            pausedVideos.add(v);
+          }
+        } catch (_) {}
       });
     } else {
       if (styleEl) styleEl.remove();
-      document.querySelectorAll("video[data-nudge-was-playing='1']").forEach((v) => {
-        try { delete v.dataset.nudgeWasPlaying; v.play().catch(() => {}); } catch (_) {}
+      pausedWebAnimations.forEach((anim) => {
+        try {
+          if (anim && typeof anim.play === "function") anim.play();
+        } catch (_) {}
       });
+      pausedWebAnimations.clear();
+      pausedVideos.forEach((v) => {
+        try {
+          if (v && typeof v.play === "function") {
+            const p = v.play();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          }
+        } catch (_) {}
+      });
+      pausedVideos.clear();
     }
   }
 
@@ -579,7 +727,20 @@
   // Stores original inline style per DOM element so Cancel / Delete / Reset restores cleanly
   const elementOriginals = new WeakMap();
   const tweakedElementsSet = new Set();
+  const liveTweaksMap = new Map();
   const expandedLayers = new WeakSet();
+
+  function getLiveTweakedElements() {
+    const out = [];
+    liveTweaksMap.forEach((tw, el) => {
+      if (!el || !el.isConnected) {
+        liveTweaksMap.delete(el);
+        return;
+      }
+      if (countActiveTweaks(tw) > 0) out.push(el);
+    });
+    return out;
+  }
 
 
   const PURE_TEXT_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "li", "label", "strong", "em", "small", "code", "blockquote", "figcaption", "dt", "dd", "td", "th"]);
@@ -693,20 +854,26 @@
 
     let revertedCount = 0;
     tweakedElementsSet.forEach((el) => {
-      if (!el || !document.contains(el)) return;
+      if (!el || !el.isConnected) return;
       restoreElementTouchedProps(el);
       const snap = elementOriginals.get(el);
       if (snap && snap.touchedProps) snap.touchedProps.clear();
       revertedCount++;
     });
     tweakedElementsSet.clear();
+    liveTweaksMap.clear();
     return revertedCount;
   }
 
   function applyTweaksToElement(el, tweaks) {
-    if (!el || !document.contains(el)) return;
+    if (!el || !el.isConnected) return;
     ensureElementSnapshot(el);
-    if (tweaks && Object.keys(tweaks).length > 0) tweakedElementsSet.add(el);
+    if (tweaks && countActiveTweaks(tweaks) > 0) {
+      tweakedElementsSet.add(el);
+      liveTweaksMap.set(el, { ...tweaks });
+    } else {
+      liveTweaksMap.delete(el);
+    }
     // Restore only properties previously touched by Nudge (never clobber React/Vue inline styles!)
     restoreElementTouchedProps(el);
 
@@ -2573,7 +2740,8 @@
     const kids = Array.from(containerEl.children || []).filter((c) => c.nodeType === 1 && !isOwnElement(c));
     if (kids.length > 200) reasons.push("too-many-siblings");
     for (let i = 0; i < Math.min(kids.length, 200); i++) {
-      if (window.getComputedStyle(kids[i]).display === "contents") {
+      const kidCs = window.getComputedStyle(kids[i]);
+      if (kidCs && kidCs.display === "contents") {
         reasons.push("display-contents");
         break;
       }
@@ -2691,7 +2859,8 @@
     afterIds.forEach((id) => {
       const sibEl = idToEl.get(id);
       if (!sibEl) return;
-      const curOrder = parseInt(window.getComputedStyle(sibEl).order, 10) || 0;
+      const sibCs = window.getComputedStyle(sibEl);
+      const curOrder = parseInt(sibCs && sibCs.order, 10) || 0;
       const targetOrder = orders[id];
       const hadInline = sibEl.style.getPropertyValue("order");
       const hadPrio = sibEl.style.getPropertyPriority("order");
@@ -2868,7 +3037,8 @@
     let anchor = el;
     const parentCs = window.getComputedStyle(parent);
     const parentIsFlex = parentCs.display === "flex" || parentCs.display === "inline-flex";
-    const srcOrder = parentIsFlex ? (parseInt(window.getComputedStyle(el).order, 10) || 0) : 0;
+    const elCs = parentIsFlex ? window.getComputedStyle(el) : null;
+    const srcOrder = parentIsFlex ? (parseInt(elCs && elCs.order, 10) || 0) : 0;
 
     for (let i = 0; i < Math.max(1, count); i++) {
       const clone = el.cloneNode(true);
@@ -2891,7 +3061,8 @@
       ordered.forEach((sib, idx) => {
         const hadInline = sib.style.getPropertyValue("order");
         const hadPrio = sib.style.getPropertyPriority("order");
-        const curOrd = parseInt(window.getComputedStyle(sib).order, 10) || 0;
+        const sibCs = window.getComputedStyle(sib);
+        const curOrd = parseInt(sibCs && sibCs.order, 10) || 0;
         if (curOrd !== idx || hadInline !== String(idx)) {
           prevOrders.push({ el: sib, hadInline, hadPrio });
           setTracked(sib, "order", String(idx));
@@ -3008,7 +3179,7 @@
   }
 
   function toggleHideElementPreview(el) {
-    if (!el || el.nodeType !== 1 || !document.contains(el)) return;
+    if (!el || el.nodeType !== 1 || !el.isConnected) return;
     const tag = el.tagName.toLowerCase();
     if (tag === "html" || tag === "body") {
       showToast("Cannot hide document root");
@@ -3227,7 +3398,13 @@
 
     if (!fromBroadcast) {
       if (!IS_CHILD_FRAME && api && api.runtime && api.runtime.sendMessage) {
-        api.runtime.sendMessage({ type: "NUDGE_RELAY_TO_CHILDREN", payload: { resetAllTweaks: true } }).catch(() => {});
+        try {
+          const p = api.runtime.sendMessage({
+            type: "NUDGE_RELAY_TO_CHILDREN",
+            payload: { action: "RESET_ALL_TWEAKS", resetAllTweaks: true },
+          });
+          if (p && typeof p.catch === "function") p.catch(() => {});
+        } catch (_) {}
       }
       if (revertedCount > 0 || hadPinnedTweaks) {
         playSound("stop");
@@ -3257,6 +3434,7 @@
 
     // Apply live immediately for 60fps feedback
     applyTweaksToElement(tweakSession.el, next);
+    if (typeof renderDockState === "function") renderDockState();
 
     const pushState = () => {
       tweakSession.history = tweakSession.history.slice(0, tweakSession.index + 1);
@@ -3296,6 +3474,7 @@
     playSound("modeSwitch");
     applyTweaksToElement(tweakSession.el, currentTweaks());
     syncTweakControlsUI();
+    if (typeof renderDockState === "function") renderDockState();
   }
 
   function redoTweak() {
@@ -3304,6 +3483,7 @@
     playSound("modeSwitch");
     applyTweaksToElement(tweakSession.el, currentTweaks());
     syncTweakControlsUI();
+    if (typeof renderDockState === "function") renderDockState();
   }
 
   function resetTweaks() {
@@ -3316,6 +3496,7 @@
     tweakSession.index = tweakSession.history.length - 1;
     applyTweaksToElement(tweakSession.el, {});
     syncTweakControlsUI();
+    if (typeof renderDockState === "function") renderDockState();
   }
 
   function revertUnsavedTweaks() {
@@ -3360,7 +3541,10 @@
     if (parsed.sidebarSide === "left" || parsed.sidebarSide === "right") {
       state.sidebarSide = parsed.sidebarSide;
     }
-    if (typeof parsed.collapsed === "boolean") state.collapsed = parsed.collapsed;
+    if (typeof parsed.pauseAnimations === "boolean") {
+      state.pauseAnimations = parsed.pauseAnimations;
+    }
+    if (IS_AUTO_START && typeof parsed.collapsed === "boolean") state.collapsed = parsed.collapsed;
     if (typeof parsed.command === "string") state.command = parsed.command;
     if (Array.isArray(parsed.annotations)) {
       const curPath = getCurrentPath();
@@ -3388,6 +3572,7 @@
       soundEnabled: state.soundEnabled,
       soundVolume: state.soundVolume,
       sidebarSide: state.sidebarSide,
+      pauseAnimations: state.pauseAnimations,
       collapsed: state.collapsed,
       command: state.command,
       nextNumber: state.nextNumber,
@@ -3407,45 +3592,73 @@
         frameTag: a.frameTag || "",
         selectedText: a.selectedText || "",
         layout: a.layout || null,
+        multiTargets: Array.isArray(a.multiTargets) ? a.multiTargets : null,
       })),
     };
-    try {
-      if (window.localStorage) {
-        window.localStorage.setItem("nudgeSoundVolume", String(state.soundVolume));
-        window.localStorage.setItem("nudgeSidebarSide", state.sidebarSide);
-      }
-    } catch (_) {}
-    try {
-      if (api && api.storage && api.storage.local) {
-        api.storage.local.set({ [STORAGE_KEY]: payload, nudgeSoundVolume: state.soundVolume, nudgeSidebarSide: state.sidebarSide }).catch(() => {});
-      }
-    } catch (_) {}
+    if (api && api.storage && api.storage.local) {
+      try {
+        const setP = api.storage.local.set({
+          [STORAGE_KEY]: payload,
+          nudgeSoundVolume: state.soundVolume,
+          nudgeSidebarSide: state.sidebarSide,
+          nudgePauseAnimations: state.pauseAnimations,
+          nudgeOutputDetail: state.outputDetail,
+        });
+        if (setP && typeof setP.catch === "function") setP.catch(() => {});
+      } catch (_) {}
+    } else {
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem("nudgeSoundVolume", String(state.soundVolume));
+          window.localStorage.setItem("nudgeSidebarSide", state.sidebarSide);
+          window.localStorage.setItem("nudgePauseAnimations", String(state.pauseAnimations));
+          window.localStorage.setItem("nudgeOutputDetail", state.outputDetail);
+        }
+      } catch (_) {}
+    }
   }
 
   function loadSession() {
     try {
       if (api && api.storage && api.storage.local) {
-        api.storage.local
-          .get([STORAGE_KEY, "nudgeSoundVolume", "nudgeSidebarSide"])
-          .then((res) => {
-            if (res && typeof res.nudgeSoundVolume === "number" && Number.isFinite(res.nudgeSoundVolume)) {
-              state.soundVolume = clampSoundVolume(res.nudgeSoundVolume);
-            }
-            if (res && (res.nudgeSidebarSide === "left" || res.nudgeSidebarSide === "right")) {
-              state.sidebarSide = res.nudgeSidebarSide;
-            }
-            const p = res && res[STORAGE_KEY];
-            if (p) {
-              if (p.savedAt && Date.now() - p.savedAt > SESSION_TTL_MS) {
-                api.storage.local.remove(STORAGE_KEY).catch(() => {});
-              } else {
-                applyLoadedPayload(p);
+        const getP = api.storage.local.get([
+          STORAGE_KEY,
+          "nudgeSoundVolume",
+          "nudgeSidebarSide",
+          "nudgePauseAnimations",
+          "nudgeOutputDetail",
+        ]);
+        if (getP && typeof getP.then === "function") {
+          getP
+            .then((res) => {
+              if (res && typeof res.nudgeSoundVolume === "number" && Number.isFinite(res.nudgeSoundVolume)) {
+                state.soundVolume = clampSoundVolume(res.nudgeSoundVolume);
               }
-            }
-            renderAll();
-            broadcastToChildren();
-          })
-          .catch(() => {});
+              if (res && (res.nudgeSidebarSide === "left" || res.nudgeSidebarSide === "right")) {
+                state.sidebarSide = res.nudgeSidebarSide;
+              }
+              if (res && typeof res.nudgePauseAnimations === "boolean") {
+                state.pauseAnimations = res.nudgePauseAnimations;
+              }
+              if (res && (res.nudgeOutputDetail === "compact" || res.nudgeOutputDetail === "standard" || res.nudgeOutputDetail === "detailed")) {
+                state.outputDetail = res.nudgeOutputDetail;
+              }
+              const p = res && res[STORAGE_KEY];
+              if (p) {
+                if (p.savedAt && Date.now() - p.savedAt > SESSION_TTL_MS) {
+                  try {
+                    const rmP = api.storage.local.remove(STORAGE_KEY);
+                    if (rmP && typeof rmP.catch === "function") rmP.catch(() => {});
+                  } catch (_) {}
+                } else {
+                  applyLoadedPayload(p);
+                }
+              }
+              renderAll();
+              broadcastToChildren();
+            })
+            .catch(() => {});
+        }
       }
     } catch (_) {}
   }
@@ -3456,6 +3669,7 @@
   function buildMarkdownPrompt() {
     const lines = [];
     const cmd = state.command.trim();
+    const detail = normalizeOutputDetail(state.outputDetail);
 
     if (cmd) {
       lines.push(cmd);
@@ -3476,6 +3690,30 @@
     );
     lines.push("");
 
+    const formatStyleParts = (st) => {
+      if (!st) return [];
+      return [
+        `display: ${st.display}`,
+        st.position && st.position !== "static" ? `position: ${st.position}` : null,
+        st.flexDirection ? `flex-direction: ${st.flexDirection}` : null,
+        st.justifyContent && st.justifyContent !== "normal" ? `justify-content: ${st.justifyContent}` : null,
+        st.alignItems && st.alignItems !== "normal" ? `align-items: ${st.alignItems}` : null,
+        st.gap && st.gap !== "normal" ? `gap: ${st.gap}` : null,
+        `width: ${st.width}`,
+        `height: ${st.height}`,
+        `font: ${st.fontWeight} ${st.fontSize}/${st.lineHeight} ${st.fontFamily}`,
+        `color: ${st.color}`,
+        st.backgroundColor && st.backgroundColor !== "rgba(0, 0, 0, 0)" ? `background: ${st.backgroundColor}` : null,
+        st.padding && st.padding !== "0px" ? `padding: ${st.padding}` : null,
+        st.margin && st.margin !== "0px" ? `margin: ${st.margin}` : null,
+        st.border ? `border: ${st.border}` : null,
+        st.borderRadius && st.borderRadius !== "0px" ? `border-radius: ${st.borderRadius}` : null,
+        st.boxShadow ? `box-shadow: ${st.boxShadow}` : null,
+        st.opacity ? `opacity: ${st.opacity}` : null,
+        st.zIndex ? `z-index: ${st.zIndex}` : null,
+      ].filter(Boolean);
+    };
+
     let lastRoute = null;
     state.annotations.forEach((ann) => {
       const s = ann.summary || {};
@@ -3485,69 +3723,79 @@
         lines.push("");
         lastRoute = route;
       }
-      lines.push(`${isMultiPage ? "####" : "###"} ${ann.number}. \`${s.shortLabel || ann.selector}\``);
-      if (ann.intent) lines.push(`- **Intent:** \`${ann.intent}\``);
+
+      const isMulti = Array.isArray(ann.multiTargets) && ann.multiTargets.length >= 2;
+      const humanLabel = isMulti
+        ? ann.multiTargets.map((t) => t.humanLabel || t.selector).join(" + ")
+        : (s.humanLabel || s.shortLabel || ann.selector);
+      const intentTag = ann.intent ? ` [${ann.intent}]` : "";
+      lines.push(`${isMultiPage ? "####" : "###"} #${ann.number}${intentTag} ${humanLabel}`);
+
+      if (isMulti) {
+        lines.push(`- **Targets (${ann.multiTargets.length}):**`);
+        ann.multiTargets.forEach((t) => {
+          const parts = [`${t.humanLabel || t.selector}`, `Selector: \`${t.selector}\``];
+          if (t.sourceLocation) parts.push(`Source: \`${t.sourceLocation}\``);
+          if (detail !== "compact" && t.component) parts.push(`Component: \`${t.component}\``);
+          lines.push(`  - ${parts.join(" — ")}`);
+        });
+      } else {
+        const srcLoc =
+          s.sourceLocation ||
+          (s.component && (s.component.sourceLocation || s.component.source)) ||
+          (ann.el && typeof ann.el.getAttribute === "function" ? getElementSourceLocation(ann.el, s.component) : "");
+        if (srcLoc) {
+          lines.push(`- **Source:** \`${srcLoc}\``);
+        }
+        lines.push(`- **Selector:** \`${ann.selector}\``);
+
+        if (detail !== "compact") {
+          if (s.component && s.component.chain && s.component.chain.length) {
+            lines.push(`- **Component:** \`${s.component.framework}: ${s.component.chain.join(" > ")}\``);
+          }
+          if (Array.isArray(s.keyAttrs) && s.keyAttrs.length) {
+            lines.push(`- **Attrs:** \`${s.keyAttrs.join(", ")}\``);
+          }
+        }
+      }
+
       lines.push(`- **Comment:** ${ann.comment}`);
-      if (s.component && (s.component.chain && s.component.chain.length)) {
-        lines.push(`- **Component:** \`${s.component.framework}: ${s.component.chain.join(" > ")}\``);
-      }
-      if (s.component && s.component.source) {
-        lines.push(`- **Source:** \`${s.component.source}\``);
-      }
-      lines.push(`- **Selector:** \`${ann.selector}\``);
-      if (ann.frameTag) {
-        lines.push(`- **Iframe:** \`${ann.frameTag}\``);
+
+      if (!isMulti && detail !== "compact") {
+        if (ann.selectedText) {
+          lines.push(`- **Selected Text:** "${ann.selectedText}"`);
+        }
+        if (s.jsSignals && s.jsSignals.length) {
+          lines.push(`- **JS / Interactive:** \`${s.jsSignals.join(" | ")}\``);
+        }
       }
 
-      if (ann.selectedText) {
-        lines.push(`- **Selected Text:** "${ann.selectedText}"`);
-      }
-      if (s.text && s.text !== ann.selectedText) {
-        lines.push(`- **Element Text:** "${s.text}"`);
-      }
-      if (s.ariaLabel) {
-        lines.push(`- **Label/Placeholder:** "${s.ariaLabel}"`);
-      }
-      if (s.classes && s.classes.length) {
-        lines.push(`- **Classes:** \`${s.classes.join(" ")}\``);
-      }
-      if (s.rect) {
-        lines.push(
-          `- **Bounds:** \`x:${s.rect.x}, y:${s.rect.y}, width:${s.rect.width}px, height:${s.rect.height}px\``
-        );
+      if (!isMulti && detail === "detailed") {
+        if (ann.frameTag) {
+          lines.push(`- **Iframe:** \`${ann.frameTag}\``);
+        }
+        if (s.text && s.text !== ann.selectedText) {
+          lines.push(`- **Element Text:** "${s.text}"`);
+        }
+        if (s.ariaLabel) {
+          lines.push(`- **Label/Placeholder:** "${s.ariaLabel}"`);
+        }
+        if (s.classes && s.classes.length) {
+          lines.push(`- **Classes:** \`${s.classes.join(" ")}\``);
+        }
+        if (s.rect) {
+          lines.push(
+            `- **Bounds:** \`x:${s.rect.x}, y:${s.rect.y}, width:${s.rect.width}px, height:${s.rect.height}px (viewport: ${window.innerWidth}×${window.innerHeight})\` `
+              .trimEnd()
+          );
+        }
       }
 
-      if (s.styles) {
-        const st = s.styles;
-        const styleParts = [
-          `display: ${st.display}`,
-          st.position && st.position !== "static" ? `position: ${st.position}` : null,
-          st.flexDirection ? `flex-direction: ${st.flexDirection}` : null,
-          st.justifyContent && st.justifyContent !== "normal"
-            ? `justify-content: ${st.justifyContent}`
-            : null,
-          st.alignItems && st.alignItems !== "normal"
-            ? `align-items: ${st.alignItems}`
-            : null,
-          st.gap && st.gap !== "normal" ? `gap: ${st.gap}` : null,
-          `width: ${st.width}`,
-          `height: ${st.height}`,
-          `font: ${st.fontWeight} ${st.fontSize}/${st.lineHeight} ${st.fontFamily}`,
-          `color: ${st.color}`,
-          st.backgroundColor && st.backgroundColor !== "rgba(0, 0, 0, 0)"
-            ? `background: ${st.backgroundColor}`
-            : null,
-          st.padding && st.padding !== "0px" ? `padding: ${st.padding}` : null,
-          st.margin && st.margin !== "0px" ? `margin: ${st.margin}` : null,
-          st.border ? `border: ${st.border}` : null,
-          st.borderRadius && st.borderRadius !== "0px"
-            ? `border-radius: ${st.borderRadius}`
-            : null,
-          st.boxShadow ? `box-shadow: ${st.boxShadow}` : null,
-          st.opacity ? `opacity: ${st.opacity}` : null,
-          st.zIndex ? `z-index: ${st.zIndex}` : null,
-        ].filter(Boolean);
-        lines.push(`- **Styles:** \`${styleParts.join("; ")}\``);
+      if (!isMulti && s.styles && detail !== "compact") {
+        const styleParts = formatStyleParts(s.styles);
+        if (detail === "detailed" && styleParts.length) {
+          lines.push(`- **Styles:** \`${styleParts.join("; ")}\``);
+        }
         if (styleParts.length) {
           lines.push(`- **Component CSS:**`);
           lines.push("```css");
@@ -3559,15 +3807,12 @@
         }
       }
 
-      if (s.jsSignals && s.jsSignals.length) {
-        lines.push(`- **JS / Interactive:** \`${s.jsSignals.join(" | ")}\``);
-      }
-
-      if (s.htmlSnippet) {
+      if (!isMulti && detail === "detailed" && s.htmlSnippet) {
         lines.push("```html");
         lines.push(s.htmlSnippet);
         lines.push("```");
       }
+
       if (ann.layout) {
         const L = ann.layout;
         if (L.type === "reorder") {
@@ -3611,6 +3856,59 @@
 
       lines.push("");
     });
+
+    const pinnedEls = new Set(state.annotations.map((a) => a.el).filter(Boolean));
+    const pinnedSelectors = new Set(state.annotations.map((a) => a.selector).filter(Boolean));
+    const unpinnedLive = getLiveTweakedElements().filter((el) => {
+      if (pinnedEls.has(el)) return false;
+      const sel = getUniqueSelector(el);
+      if (sel && pinnedSelectors.has(sel)) return false;
+      return true;
+    });
+
+    if (unpinnedLive.length > 0) {
+      lines.push(`## Live CSS Tweaks (${unpinnedLive.length})`);
+      lines.push("");
+      unpinnedLive.forEach((el, idx) => {
+        const tw = liveTweaksMap.get(el);
+        const sel = getUniqueSelector(el);
+        const s = getElementSummary(el) || {};
+        const beforeSnap = elementOriginals.get(el) ? elementOriginals.get(el).computed : null;
+        const diffLines = buildCssDiffLines(el, tw, beforeSnap);
+        if (!diffLines.length) return;
+        const hLabel = s.humanLabel || s.shortLabel || sel;
+        lines.push(`### #${idx + 1} ${hLabel}`);
+        const srcLoc = s.sourceLocation || (s.component && (s.component.sourceLocation || s.component.source)) || "";
+        if (srcLoc) {
+          lines.push(`- **Source:** \`${srcLoc}\``);
+        }
+        lines.push(`- **Selector:** \`${sel}\``);
+        if (detail !== "compact") {
+          if (s.component && s.component.chain && s.component.chain.length) {
+            lines.push(`- **Component:** \`${s.component.framework}: ${s.component.chain.join(" > ")}\``);
+          }
+          if (Array.isArray(s.keyAttrs) && s.keyAttrs.length) {
+            lines.push(`- **Attrs:** \`${s.keyAttrs.join(", ")}\``);
+          }
+        }
+        if (detail === "detailed") {
+          if (s.text) lines.push(`- **Element Text:** "${s.text}"`);
+          if (s.rect) {
+            lines.push(`- **Bounds:** \`x:${s.rect.x}, y:${s.rect.y}, width:${s.rect.width}px, height:${s.rect.height}px (viewport: ${window.innerWidth}×${window.innerHeight})\``);
+          }
+          if (s.htmlSnippet) {
+            lines.push("```html");
+            lines.push(s.htmlSnippet);
+            lines.push("```");
+          }
+        }
+        lines.push("- **Live CSS Tweaks (Before -> After):**");
+        lines.push("```css");
+        diffLines.forEach((dl) => lines.push(dl));
+        lines.push("```");
+        lines.push("");
+      });
+    }
 
     if (state.devErrorsEnabled && state.devErrors.length > 0) {
       lines.push("## Runtime & Failed API Errors");
@@ -4468,8 +4766,11 @@
   const STYLES = `
     :host {
       all: initial;
-      --nd-bezier-out: cubic-bezier(0.22, 1, 0.36, 1);
-      --nd-bezier-spring: cubic-bezier(0.19, 1, 0.22, 1);
+      --nd-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --nd-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+      --nd-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+      --nd-bezier-out: var(--nd-ease-out);
+      --nd-bezier-spring: var(--nd-ease-out);
       --nd-bezier-exit: cubic-bezier(0.4, 0, 1, 1);
       font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       -webkit-font-smoothing: antialiased;
@@ -4489,8 +4790,8 @@
       --nd-border: #E2E5EC;
       --nd-border-strong: #CBD0DC;
       --nd-text: #0A0A0D;
-      --nd-text-muted: #525868;
-      --nd-text-dim: #8B91A2;
+      --nd-text-muted: #52525B;
+      --nd-text-dim: #52525B;
       --nd-primary-bg: #0A0A0D;
       --nd-primary-fg: #FFFFFF;
       --nd-primary-hover: #22252E;
@@ -4523,8 +4824,8 @@
       --nd-border: #262934;
       --nd-border-strong: #383C4B;
       --nd-text: #F7F7F9;
-      --nd-text-muted: #A1A6B5;
-      --nd-text-dim: #6C7182;
+      --nd-text-muted: #A1A1AA;
+      --nd-text-dim: #9CA3AF;
       --nd-primary-bg: #FFFFFF;
       --nd-primary-fg: #0A0A0D;
       --nd-primary-hover: #E5E7EB;
@@ -4540,17 +4841,6 @@
 
     .nd-root.is-hidden {
       display: none;
-    }
-
-    .nd-dither-strip {
-      height: 8px;
-      width: 100%;
-      background-image: url("${DITHER_STRIP_SVG}");
-      background-repeat: repeat-x;
-      background-position: top left;
-      image-rendering: pixelated;
-      pointer-events: none;
-      flex-shrink: 0;
     }
 
     /* ---------------- Hover Highlight ---------------- */
@@ -4594,17 +4884,33 @@
 
     .nd-hover-label.visible { opacity: 1; }
 
-    .nd-pixel-sq {
-      width: 6px;
-      height: 6px;
-      border-radius: 1px;
-      background: var(--nd-orange);
-      flex-shrink: 0;
-    }
-
     .nd-hover-dims {
       color: var(--nd-text-dim);
       font-variant-numeric: tabular-nums;
+    }
+    .nd-hover-source {
+      color: var(--nd-cobalt);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      font-weight: 500;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .nd-multi-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2147483640;
+    }
+    .nd-multi-box {
+      position: fixed;
+      pointer-events: none;
+      border-radius: 7px;
+      border: 2px solid var(--nd-cobalt);
+      background: rgba(37, 99, 235, 0.08);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
     }
 
 
@@ -6282,13 +6588,63 @@
     }
     .nd-drawer-header {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
+      flex-direction: column;
+      gap: 7px;
       padding: 9px 13px;
       border-bottom: 1px solid var(--nd-border);
       font-size: 12px;
       font-weight: 650;
       color: var(--nd-text-muted);
+    }
+    .nd-drawer-header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+    }
+    .nd-drawer-detail-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+    .nd-drawer-detail-lbl {
+      font-size: 11px;
+      font-weight: 550;
+      color: var(--nd-text-dim);
+    }
+    .nd-detail-seg {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--nd-surface);
+      border: 1px solid var(--nd-border);
+      gap: 2px;
+    }
+    .nd-detail-seg-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--nd-text-muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 550;
+      padding: 3px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      line-height: 1.2;
+      transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+    }
+    .nd-detail-seg-btn:hover {
+      color: var(--nd-text);
+    }
+    .nd-detail-seg-btn.is-active {
+      background: var(--nd-bg);
+      color: var(--nd-text);
+      font-weight: 650;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
     }
     .nd-drawer-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
     .nd-drawer-empty { padding: 20px 14px; text-align: center; color: var(--nd-text-dim); font-size: 12.5px; }
@@ -6644,7 +7000,8 @@
     .nd-root.is-child-frame .nd-shell,
     .nd-root.is-child-frame .nd-lightbox,
     .nd-root.is-child-frame .nd-toast,
-    .nd-root.is-child-frame .nd-shortcuts-modal {
+    .nd-root.is-child-frame .nd-shortcuts-modal,
+    .nd-root.is-child-frame .nd-welcome-backdrop {
       display: none !important;
     }
 
@@ -6731,9 +7088,9 @@
       --nd-sb-active: #E4E4E8;
       --nd-sb-divider: #E6E6EA;
       --nd-sb-text: #111114;
-      --nd-sb-muted: #6C6C74;
-      --nd-sb-text-muted: #6C6C74;
-      --nd-sb-dim: #9A9AA4;
+      --nd-sb-muted: #52525B;
+      --nd-sb-text-muted: #52525B;
+      --nd-sb-dim: #62626C;
       --nd-sb-focus: #64748B;
       --nd-accent-muted: #5B76A8;
     }
@@ -6746,9 +7103,9 @@
       --nd-sb-active: #3A3A3F;
       --nd-sb-divider: #2C2C30;
       --nd-sb-text: #F4F4F6;
-      --nd-sb-muted: #9898A0;
-      --nd-sb-text-muted: #9898A0;
-      --nd-sb-dim: #686870;
+      --nd-sb-muted: #A1A1AA;
+      --nd-sb-text-muted: #A1A1AA;
+      --nd-sb-dim: #9CA3AF;
       --nd-sb-focus: #64748B;
       --nd-accent-muted: #6E87B8;
     }
@@ -7569,25 +7926,19 @@
       border-color: rgba(248, 113, 113, 0.34);
     }
 
-    .nd-inline-meta-row {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      flex-wrap: wrap;
-      gap: 4px;
-      margin-top: -2px;
-      margin-bottom: 4px;
-      padding-left: 72px;
-    }
     .nd-contrast-badge {
       display: inline-flex;
       align-items: center;
-      padding: 1px 6px;
+      margin-left: auto;
+      flex-shrink: 0;
+      padding: 2px 5px;
       border-radius: 5px;
       font-family: var(--nd-mono);
       font-size: 10px;
       font-weight: 600;
-      line-height: 1.45;
+      line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.01em;
       border: 1px solid transparent;
       white-space: nowrap;
     }
@@ -7597,6 +7948,11 @@
       border-color: rgba(22, 163, 74, 0.28);
     }
     .nd-contrast-badge.is-aa {
+      background: rgba(22, 163, 74, 0.11);
+      color: #166534;
+      border-color: rgba(22, 163, 74, 0.24);
+    }
+    .nd-contrast-badge.is-aa-large {
       background: rgba(217, 119, 6, 0.14);
       color: #b45309;
       border-color: rgba(217, 119, 6, 0.28);
@@ -7607,44 +7963,24 @@
       border-color: rgba(220, 38, 38, 0.28);
     }
     .nd-root[data-theme="dark"] .nd-contrast-badge.is-aaa {
-      background: rgba(34, 197, 94, 0.18);
+      background: rgba(34, 197, 94, 0.16);
       color: #4ade80;
-      border-color: rgba(34, 197, 94, 0.34);
+      border-color: rgba(34, 197, 94, 0.30);
     }
     .nd-root[data-theme="dark"] .nd-contrast-badge.is-aa {
-      background: rgba(245, 158, 11, 0.18);
+      background: rgba(34, 197, 94, 0.13);
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.25);
+    }
+    .nd-root[data-theme="dark"] .nd-contrast-badge.is-aa-large {
+      background: rgba(245, 158, 11, 0.16);
       color: #fbbf24;
-      border-color: rgba(245, 158, 11, 0.34);
+      border-color: rgba(245, 158, 11, 0.32);
     }
     .nd-root[data-theme="dark"] .nd-contrast-badge.is-fail {
-      background: rgba(248, 113, 113, 0.18);
+      background: rgba(248, 113, 113, 0.16);
       color: #f87171;
-      border-color: rgba(248, 113, 113, 0.34);
-    }
-
-    .nd-token-match-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 1px 6px;
-      border-radius: 5px;
-      border: 1px solid var(--nd-border);
-      background: var(--nd-surface);
-      color: var(--nd-text-muted);
-      font-family: var(--nd-mono);
-      font-size: 10px;
-      font-weight: 500;
-      line-height: 1.45;
-      max-width: 150px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      cursor: pointer;
-      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-    }
-    .nd-token-match-pill:hover {
-      background: var(--nd-bg-elev);
-      color: var(--nd-accent);
-      border-color: var(--nd-accent);
+      border-color: rgba(248, 113, 113, 0.32);
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -8980,144 +9316,72 @@
       flex-shrink: 0;
     }
 
-    /* One-Time First-Launch Welcome Guide Modal */
-    .nd-welcome-backdrop {
+    /* Non-Blocking First-Launch Hint Pill (#nd-first-hint) */
+    .nd-first-hint {
       position: fixed;
-      inset: 0;
-      background: rgba(9, 9, 11, 0.56);
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      bottom: 78px;
+      top: auto;
+      left: 50%;
+      transform: translateX(-50%) translateY(5px) scale(0.96);
+      transform-origin: bottom center;
       z-index: 120;
-      padding: 16px;
-      opacity: 0;
-      filter: blur(3px);
-      visibility: hidden;
-      pointer-events: none;
-      transition: opacity 120ms var(--nd-bezier-exit), filter 120ms var(--nd-bezier-exit), visibility 0ms linear 120ms;
-    }
-
-    .nd-welcome-backdrop.open {
-      opacity: 1;
-      filter: blur(0);
-      visibility: visible;
-      pointer-events: auto;
-      transition: opacity 200ms var(--nd-bezier-spring), filter 200ms var(--nd-bezier-spring), visibility 0ms linear 0ms;
-    }
-
-    .nd-welcome-card {
-      width: 100%;
-      max-width: 440px;
-      border-radius: 16px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px 7px 14px;
+      border-radius: 999px;
       background: var(--nd-sb-bg);
       color: var(--nd-sb-text);
       border: 1px solid var(--nd-border-strong);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.10);
       font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      opacity: 0;
-      transform: translateY(8px) scale(0.96);
-      filter: blur(3px);
-      transition: opacity 120ms var(--nd-bezier-exit), transform 120ms var(--nd-bezier-exit), filter 120ms var(--nd-bezier-exit);
-    }
-
-    .nd-welcome-backdrop.open .nd-welcome-card {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-      filter: blur(0);
-      transition: opacity 200ms var(--nd-bezier-spring), transform 220ms var(--nd-bezier-spring), filter 200ms var(--nd-bezier-spring);
-    }
-
-    .nd-welcome-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .nd-welcome-brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .nd-welcome-logo {
-      width: 30px;
-      height: 30px;
-      border-radius: 8px;
-    }
-
-    .nd-welcome-title {
-      font-size: 16px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      margin: 0;
-    }
-
-    .nd-welcome-sub {
       font-size: 12px;
-      color: var(--nd-sb-muted);
-      margin: 2px 0 0;
-    }
-
-    .nd-welcome-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
-
-    .nd-welcome-item {
-      padding: 9px 10px;
-      border-radius: 10px;
-      background: var(--nd-sb-field);
-      border: 1px solid var(--nd-sb-divider);
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .nd-welcome-item-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 650;
-      color: var(--nd-sb-text);
-    }
-
-    .nd-welcome-item-desc {
-      font-size: 11px;
-      color: var(--nd-sb-muted);
-      line-height: 1.4;
-    }
-
-    .nd-welcome-kbd {
-      padding: 1px 6px;
-      border-radius: 5px;
-      background: var(--nd-sb-bg);
-      border: 1px solid var(--nd-sb-divider);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--nd-sb-text);
+      font-weight: 500;
+      line-height: 1.3;
       white-space: nowrap;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 160ms var(--nd-ease-out), transform 160ms var(--nd-ease-out), visibility 0ms linear 160ms;
     }
 
-    .nd-welcome-footer {
-      display: flex;
+    .nd-first-hint.open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0) scale(1);
+      transition: opacity 180ms var(--nd-ease-out), transform 180ms var(--nd-ease-out), visibility 0ms linear 0ms;
+    }
+
+    .nd-first-hint-text {
+      display: inline-flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding-top: 4px;
+      gap: 5px;
     }
 
-    .nd-welcome-hint {
-      font-size: 11.5px;
+    .nd-first-hint-close {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
       color: var(--nd-sb-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .nd-first-hint-close:hover {
+      background: var(--nd-sb-field);
+      color: var(--nd-sb-text);
+    }
+
+    .nd-first-hint-close svg {
+      width: 12px;
+      height: 12px;
     }
 
 
@@ -9150,8 +9414,7 @@
       border-color: rgba(255, 255, 255, 0.16);
     }
     .nd-btn-primary,
-    .nd-copy-btn,
-    #nd-welcome-start {
+    .nd-copy-btn {
       background: #2563EB;
       color: #FFFFFF;
       border: 1px solid #1D4ED8;
@@ -9162,15 +9425,13 @@
         0 1px 2px rgba(0, 0, 0, 0.12);
     }
     .nd-btn-primary:hover:not(:disabled),
-    .nd-copy-btn:hover:not(:disabled),
-    #nd-welcome-start:hover:not(:disabled) {
+    .nd-copy-btn:hover:not(:disabled) {
       background: #3B82F6;
       border-color: #1D4ED8;
       color: #FFFFFF;
     }
     .nd-btn-primary:active:not(:disabled),
-    .nd-copy-btn:active:not(:disabled),
-    #nd-welcome-start:active:not(:disabled) {
+    .nd-copy-btn:active:not(:disabled) {
       background: #1D4ED8;
       box-shadow:
         inset 0 1px 2px rgba(15, 43, 130, 0.42),
@@ -9567,28 +9828,9 @@
 
     .nd-cp-inputs-row {
       display: grid;
-      grid-template-columns: 1fr 56px;
+      grid-template-columns: 1fr;
       gap: 6px;
       align-items: center;
-    }
-
-    .nd-cp-opacity-input {
-      width: 100%;
-      height: 30px;
-      padding: 0 6px;
-      border-radius: 8px;
-      border: 1px solid var(--nd-sb-divider);
-      background: var(--nd-sb-field);
-      color: var(--nd-sb-text);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11.5px;
-      font-variant-numeric: tabular-nums;
-      text-align: right;
-      outline: none;
-    }
-
-    .nd-cp-opacity-input:focus {
-      border-color: var(--nd-cobalt);
     }
 
     .nd-cp-meta-row {
@@ -11073,19 +11315,883 @@
       color: #FFFFFF;
     }
 
+    /* =========================================================================
+       Nudge v11.11.0 — Comments Drawer Redesign, OKLCH Palette & Whole-App Polish
+       (Jakub Krehel better-ui/better-layout + Emil Kowalski micro-motion)
+       ========================================================================= */
+
+    /* 1. Comments Drawer Redesign (#nd-drawer) — v11.12 expanded 5-comment height */
+    .nd-drawer {
+      background: var(--nd-sb-bg);
+      border-color: var(--nd-sb-divider);
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      transition:
+        opacity 180ms var(--nd-ease-drawer),
+        transform 200ms var(--nd-ease-drawer),
+        max-height 220ms var(--nd-ease-drawer),
+        margin-bottom 220ms var(--nd-ease-drawer),
+        visibility 0ms linear 200ms;
+    }
+    .nd-drawer.open,
+    .nd-drawer.open.has-dev {
+      max-height: min(640px, calc(100vh - 104px));
+      transition:
+        opacity 180ms var(--nd-ease-drawer),
+        transform 200ms var(--nd-ease-drawer),
+        max-height 220ms var(--nd-ease-drawer),
+        margin-bottom 220ms var(--nd-ease-drawer),
+        visibility 0ms linear 0ms;
+    }
+    .nd-drawer-header {
+      padding: 12px 14px 10px;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--nd-sb-divider);
+      color: var(--nd-sb-text);
+    }
+    .nd-drawer-title-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .nd-drawer-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--nd-sb-text);
+      letter-spacing: -0.01em;
+    }
+    .nd-drawer-count {
+      font-size: 11px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--nd-sb-field);
+      color: var(--nd-sb-text-muted);
+      border: 1px solid var(--nd-sb-divider);
+      line-height: 1.4;
+    }
+    .nd-drawer-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .nd-drawer-verify-btn {
+      appearance: none;
+      height: 26px;
+      min-height: 26px;
+      padding: 0 9px;
+      border-radius: 7px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--nd-sb-field);
+      color: var(--nd-sb-text);
+      border: 1px solid var(--nd-sb-divider);
+      cursor: pointer;
+      transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
+    }
+    .nd-drawer-verify-btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      color: var(--nd-sb-text-muted);
+    }
+    .nd-drawer-icon-btn {
+      appearance: none;
+      width: 26px;
+      height: 26px;
+      min-width: 26px;
+      min-height: 26px;
+      padding: 0;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--nd-sb-text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out;
+    }
+    .nd-drawer-icon-btn svg {
+      width: 14px;
+      height: 14px;
+    }
+    .nd-drawer-detail-row {
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid var(--nd-sb-divider);
+      box-sizing: border-box;
+    }
+    .nd-drawer-detail-lbl {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--nd-sb-text-muted);
+      flex-shrink: 0;
+    }
+    .nd-detail-seg {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--nd-sb-field);
+      border: 1px solid var(--nd-sb-divider);
+      gap: 2px;
+    }
+    .nd-detail-seg-btn {
+      appearance: none;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--nd-sb-text-muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      line-height: 1;
+      transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, box-shadow 120ms ease-out, transform 120ms ease-out;
+    }
+    .nd-detail-seg-btn.is-active {
+      background: var(--nd-sb-elevated, var(--nd-sb-bg));
+      color: var(--nd-sb-text);
+      font-weight: 500;
+      border: 1px solid var(--nd-sb-divider);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    }
+    .nd-drawer-cmd-wrap {
+      padding: 10px 14px 6px;
+    }
+    .nd-drawer-cmd-input {
+      width: 100%;
+      height: 32px;
+      border-radius: 8px;
+      padding: 0 10px;
+      font-family: inherit;
+      font-size: 12px;
+      background: var(--nd-sb-field);
+      color: var(--nd-sb-text);
+      border: 1px solid var(--nd-sb-divider);
+      outline: none;
+      box-sizing: border-box;
+      transition: border-color 120ms ease-out, background-color 120ms ease-out;
+    }
+    .nd-drawer-cmd-input::placeholder {
+      color: var(--nd-sb-text-muted);
+      opacity: 0.9;
+    }
+    .nd-drawer-cmd-input:focus {
+      border-color: var(--nd-cobalt);
+      background: var(--nd-sb-bg);
+    }
+    .nd-drawer-list {
+      max-height: min(440px, calc(100vh - 270px));
+      overflow-y: auto;
+      padding: 6px 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overscroll-behavior: contain;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .nd-drawer-empty {
+      padding: 20px 14px;
+      text-align: center;
+      color: var(--nd-sb-text-muted);
+      font-size: 12.5px;
+    }
+    .nd-drawer-item {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+      padding: 10px 11px;
+      border-radius: 9px;
+      background: var(--nd-sb-field);
+      border: 1px solid var(--nd-sb-divider);
+      cursor: pointer;
+      transition: background-color 120ms ease-out, border-color 120ms ease-out;
+    }
+    .nd-drawer-item-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .nd-drawer-pin-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--nd-cobalt);
+      color: #FFFFFF;
+      font-size: 10.5px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+    .nd-drawer-item-sel {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--nd-sb-text);
+    }
+    .nd-verify-badge {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-family: var(--nd-sans);
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1.3;
+      white-space: nowrap;
+      background: var(--nd-sb-bg);
+      color: var(--nd-sb-text-muted);
+      border: 1px solid var(--nd-sb-divider);
+    }
+    .nd-verify-dot {
+      width: 5.5px;
+      height: 5.5px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      background: #94A3B8;
+    }
+    .nd-verify-badge.is-pass,
+    .nd-root[data-theme="dark"] .nd-verify-badge.is-pass {
+      background: rgba(34, 197, 94, 0.10);
+      color: var(--nd-sb-text-muted);
+      border-color: rgba(34, 197, 94, 0.22);
+    }
+    .nd-verify-badge.is-pass .nd-verify-dot { background: #22C55E; }
+    .nd-verify-badge.is-pending,
+    .nd-root[data-theme="dark"] .nd-verify-badge.is-pending {
+      background: rgba(245, 158, 11, 0.10);
+      color: var(--nd-sb-text-muted);
+      border-color: rgba(245, 158, 11, 0.22);
+    }
+    .nd-verify-badge.is-pending .nd-verify-dot { background: #F59E0B; }
+    .nd-verify-badge.is-missing,
+    .nd-root[data-theme="dark"] .nd-verify-badge.is-missing {
+      background: rgba(239, 68, 68, 0.10);
+      color: var(--nd-sb-text-muted);
+      border-color: rgba(239, 68, 68, 0.22);
+    }
+    .nd-verify-badge.is-missing .nd-verify-dot { background: #EF4444; }
+
+    .nd-drawer-del-btn {
+      appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      flex-shrink: 0;
+      border: 0;
+      background: transparent;
+      color: var(--nd-sb-text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
+    }
+    .nd-drawer-del-btn svg {
+      width: 13px;
+      height: 13px;
+    }
+    .nd-drawer-item-body {
+      margin-top: 6px;
+      padding-left: 28px;
+      min-width: 0;
+    }
+    .nd-drawer-item-note {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--nd-sb-text);
+      margin-top: 0;
+      word-break: break-word;
+    }
+    .nd-drawer-item-meta {
+      margin-top: 5px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 10.5px;
+      color: var(--nd-sb-text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .nd-drawer-meta-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--nd-sb-bg);
+      border: 1px solid var(--nd-sb-divider);
+      color: var(--nd-sb-text-muted);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 2. OKLCH Perceptual Palette Strip inside Color Picker */
+    .nd-cp-oklch-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-top: 6px;
+      border-top: 1px solid var(--nd-sb-divider);
+    }
+    .nd-cp-oklch-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .nd-cp-oklch-title {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--nd-sb-text-muted);
+      letter-spacing: 0.01em;
+    }
+    .nd-cp-oklch-palette {
+      display: grid;
+      grid-template-columns: repeat(10, 1fr);
+      gap: 4px;
+    }
+    .nd-cp-oklch-swatch {
+      border-radius: 6px;
+      min-height: 18px;
+    }
+
+    /* 3. Whole-App Concentric Geometry, Scroll Containment & Readability Polish */
+    .nd-sb-body,
+    .nd-dev-panel-body,
+    .nd-font-menu,
+    .nd-token-menu,
+    .nd-select-menu,
+    .nd-cp-tree,
+    .nd-capture-menu {
+      overscroll-behavior: contain;
+    }
+    .nd-select-menu,
+    .nd-capture-menu,
+    .nd-token-menu,
+    .nd-font-menu {
+      padding: 4px;
+      border-radius: 10px;
+    }
+    .nd-select-opt,
+    .nd-capture-item,
+    .nd-token-opt,
+    .nd-font-opt {
+      min-height: 28px;
+      border-radius: 6px;
+    }
+    .nd-popover,
+    .nd-settings-pop,
+    .nd-shortcuts-card,
+    .nd-ctx-pill {
+      min-width: 0;
+    }
+    .nd-popover input::placeholder,
+    .nd-popover textarea::placeholder,
+    .nd-sidebar input::placeholder,
+    .nd-cp-pop input::placeholder,
+    .nd-dev-panel input::placeholder {
+      color: var(--nd-sb-text-muted);
+      opacity: 0.88;
+    }
+
+    /* 4. Purposeful GPU-Only Micro-Animations (opacity & transform only, never zero-scale) */
+    .nd-popover,
+    .nd-settings-pop,
+    .nd-cp-pop,
+    .nd-ctx-pill,
+    .nd-select-menu,
+    .nd-token-menu,
+    .nd-font-menu,
+    .nd-capture-menu {
+      transition:
+        opacity 180ms var(--nd-ease-out),
+        transform 180ms var(--nd-ease-out),
+        visibility 0ms linear 180ms;
+    }
+    .nd-popover.open,
+    .nd-settings-pop.open,
+    .nd-cp-pop.open,
+    .nd-ctx-pill.open,
+    .nd-select-menu.open,
+    .nd-token-menu.open,
+    .nd-font-menu.open,
+    .nd-capture-menu.open {
+      transition:
+        opacity 180ms var(--nd-ease-out),
+        transform 180ms var(--nd-ease-out),
+        visibility 0ms linear 0ms;
+    }
+    .nd-toast {
+      transform: translateX(-50%) translateY(5px) scale(0.96);
+      transition: opacity 160ms var(--nd-ease-out), transform 160ms var(--nd-ease-out);
+    }
+    .nd-toast.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0) scale(1);
+    }
+    .nd-tip {
+      transform: translateY(4px) scale(0.96);
+      transition: opacity 140ms var(--nd-ease-out), transform 140ms var(--nd-ease-out);
+    }
+    .nd-tip[data-show="true"] {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+
+    /* =========================================================================
+       Nudge v11.12.0 — One-Time First-Time Startup Guide Modal (#nd-welcome-modal)
+       ========================================================================= */
+    .nd-welcome-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(10, 10, 13, 0.42);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 180ms var(--nd-ease-out), visibility 0ms linear 180ms;
+    }
+    .nd-root[data-theme="dark"] .nd-welcome-backdrop {
+      background: rgba(0, 0, 0, 0.62);
+    }
+    .nd-welcome-backdrop.open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: opacity 180ms var(--nd-ease-out), visibility 0ms linear 0ms;
+    }
+    .nd-welcome-modal {
+      width: min(504px, calc(100vw - 32px));
+      max-height: calc(100vh - 40px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      border-radius: 14px;
+      background: var(--nd-sb-bg);
+      color: var(--nd-sb-text);
+      border: 1px solid var(--nd-sb-divider);
+      box-shadow: 0 24px 64px -16px rgba(10, 10, 13, 0.34), 0 4px 16px -4px rgba(10, 10, 13, 0.14);
+      display: flex;
+      flex-direction: column;
+      opacity: 0;
+      transform: scale(0.96) translateY(6px);
+      transition: opacity 200ms var(--nd-ease-out), transform 200ms var(--nd-ease-out);
+      will-change: transform, opacity;
+    }
+    .nd-welcome-backdrop.open .nd-welcome-modal {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+    .nd-welcome-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 18px 18px 14px;
+      border-bottom: 1px solid var(--nd-sb-divider);
+    }
+    .nd-welcome-brand {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      min-width: 0;
+    }
+    .nd-welcome-logo-wrap {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--nd-sb-field);
+      border: 1px solid var(--nd-sb-divider);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .nd-welcome-logo {
+      width: 22px;
+      height: 22px;
+      display: block;
+      border-radius: 5px;
+      object-fit: contain;
+    }
+    .nd-welcome-head-copy {
+      min-width: 0;
+    }
+    .nd-welcome-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--nd-sb-text);
+      letter-spacing: -0.015em;
+      line-height: 1.25;
+    }
+    .nd-welcome-sub {
+      font-size: 12.5px;
+      color: var(--nd-sb-text-muted);
+      line-height: 1.45;
+      margin-top: 3px;
+    }
+    .nd-welcome-close {
+      appearance: none;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--nd-sb-text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 120ms ease-out, color 120ms ease-out, transform 120ms ease-out;
+    }
+    .nd-welcome-close svg {
+      width: 14px;
+      height: 14px;
+    }
+    .nd-welcome-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      padding: 14px 18px;
+    }
+    .nd-welcome-card {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 11px 12px;
+      border-radius: 9px;
+      background: var(--nd-sb-field);
+      border: 1px solid var(--nd-sb-divider);
+      min-width: 0;
+    }
+    .nd-welcome-card-top {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .nd-welcome-key {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--nd-sb-bg);
+      color: var(--nd-sb-text);
+      border: 1px solid var(--nd-sb-divider);
+      box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    .nd-welcome-card-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--nd-sb-text);
+      letter-spacing: -0.01em;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .nd-welcome-card-desc {
+      font-size: 11.5px;
+      color: var(--nd-sb-text-muted);
+      line-height: 1.4;
+    }
+    .nd-welcome-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px 16px;
+      border-top: 1px solid var(--nd-sb-divider);
+    }
+    .nd-welcome-foot-hint {
+      font-size: 11.5px;
+      color: var(--nd-sb-text-muted);
+      line-height: 1.35;
+    }
+    .nd-welcome-start-btn {
+      appearance: none;
+      height: 34px;
+      padding: 0 16px;
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+      background: #2563EB;
+      color: #FFFFFF;
+      border: 1px solid #1D4ED8;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.34),
+        inset 0 -2px 0 rgba(15, 43, 130, 0.38),
+        0 2px 6px rgba(37, 99, 235, 0.28),
+        0 1px 2px rgba(0, 0, 0, 0.12);
+      transition:
+        background-color 120ms ease-out,
+        border-color 120ms ease-out,
+        box-shadow 120ms ease-out,
+        transform 120ms ease-out;
+    }
+
+    /* Hover highlights gated for fine pointers */
+    @media (hover: hover) and (pointer: fine) {
+      .nd-drawer-verify-btn:hover {
+        background: var(--nd-sb-field-hover);
+        border-color: var(--nd-border-strong);
+      }
+      .nd-drawer-icon-btn:hover {
+        background: var(--nd-sb-field);
+        color: var(--nd-sb-text);
+      }
+      .nd-drawer-icon-btn.is-danger:hover {
+        background: var(--nd-danger-soft);
+        color: var(--nd-danger);
+      }
+      .nd-drawer-item:hover {
+        background: var(--nd-sb-field-hover);
+        border-color: var(--nd-border-strong);
+      }
+      .nd-drawer-del-btn:hover {
+        background: var(--nd-danger-soft);
+        color: var(--nd-danger);
+      }
+      .nd-detail-seg-btn:hover:not(.is-active) {
+        color: var(--nd-sb-text);
+      }
+      .nd-cp-swatch:hover {
+        transform: scale(1.12);
+      }
+      .nd-welcome-close:hover {
+        background: var(--nd-sb-field);
+        color: var(--nd-sb-text);
+      }
+      .nd-welcome-start-btn:hover:not(:disabled) {
+        background: #3B82F6;
+        border-color: #1D4ED8;
+        color: #FFFFFF;
+      }
+    }
+
+    /* Tactile press feedback under reduced-motion no-preference */
+    @media (prefers-reduced-motion: no-preference) {
+      .nd-btn:not(:disabled):active,
+      .nd-drawer-verify-btn:not(:disabled):active,
+      .nd-drawer-icon-btn:not(:disabled):active,
+      .nd-drawer-del-btn:not(:disabled):active,
+      .nd-detail-seg-btn:not(:disabled):active,
+      .nd-cp-swatch:not(:disabled):active,
+      .nd-tool-btn:not(:disabled):active,
+      .nd-mode-btn:not(:disabled):active,
+      .nd-set-seg-btn:not(:disabled):active,
+      .nd-set-action-btn:not(:disabled):active,
+      .nd-welcome-close:not(:disabled):active,
+      .nd-welcome-start-btn:not(:disabled):active {
+        transform: scale(0.96);
+      }
+      .nd-welcome-start-btn:not(:disabled):active {
+        background: #1D4ED8;
+        box-shadow:
+          inset 0 1px 2px rgba(15, 43, 130, 0.42),
+          0 0 0 1px #1D4ED8;
+      }
+    }
+
+
+    /* ---------------- Nudge v11.13.0: Sidebar Color/Fill/Border Polish & Row Rhythm ---------------- */
+    .nd-cp-trigger.dk-color-btn:not(.compact) {
+      width: 178px;
+      max-width: 178px;
+      height: 36px;
+      padding: 0 7px 0 8px;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .nd-cp-trigger.dk-color-btn:not(.compact) .nd-cp-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .nd-cp-trigger.dk-color-btn:not(.compact) .nd-cp-label {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .nd-sb-body {
+      padding: 12px 16px 16px;
+      gap: 12px;
+    }
+    .nd-sb-body .dk-folder {
+      gap: 8px;
+      padding-bottom: 12px;
+    }
+    .nd-sb-body .dk-folder:last-child {
+      padding-bottom: 0;
+    }
+    .nd-sb-body .dk-folder-head {
+      font-size: 12.5px;
+      font-weight: 650;
+      margin-bottom: 1px;
+    }
+    .nd-sb-body .dk-prop-row {
+      min-height: 36px;
+      gap: 10px;
+    }
+    .nd-sb-body .dk-prop-label-wrap {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+    .nd-sb-body .dk-prop-label-wrap .dk-prop-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .nd-sb-body .nd-font-trigger {
+      width: 178px;
+      height: 36px;
+      flex-shrink: 0;
+      border-color: transparent;
+    }
+    .nd-sb-body .nd-border-summary {
+      width: 178px;
+      height: 36px;
+      padding: 0 10px 0 8px;
+      gap: 7px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: var(--nd-sb-field);
+      font-size: 12.5px;
+      flex-shrink: 0;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .nd-sb-body .nd-border-summary:hover {
+      background: var(--nd-sb-field-hover);
+      border-color: transparent;
+    }
+    .nd-sb-body .nd-border-summary .nd-cp-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+    }
+    .nd-sb-body .nd-border-expanded {
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      margin-top: 0;
+    }
+    .nd-sb-body .nd-border-expanded .dk-prop-label {
+      min-width: 52px;
+      flex-shrink: 0;
+    }
+    .nd-sb-body .nd-border-expanded .dk-stepper,
+    .nd-sb-body .nd-border-expanded .nd-select-trigger,
+    .nd-sb-body .nd-border-expanded .nd-cp-trigger.dk-color-btn:not(.compact) {
+      flex: 1 1 0;
+      width: auto;
+      min-width: 0;
+      max-width: none;
+    }
+    .nd-sb-body .nd-elev-seg {
+      width: 178px;
+      height: 36px;
+      padding: 3px;
+      border: 1px solid transparent;
+      flex-shrink: 0;
+    }
+    .nd-sb-body .nd-elev-btn {
+      height: 100%;
+      font-size: 11.5px;
+    }
+    .nd-sb-body .nd-inline-actions {
+      width: 178px;
+      flex-shrink: 0;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+    }
+    .nd-sb-body .nd-inline-actions .nd-sb-mini-btn {
+      width: 100%;
+    }
+
+    /* Gentle opacity-only fallback under prefers-reduced-motion: reduce (no movement) */
     @media (prefers-reduced-motion: reduce) {
       .nd-settings-pop,
       .nd-dev-panel,
       .nd-font-menu,
       .nd-token-menu,
+      .nd-select-menu,
+      .nd-capture-menu,
       .nd-cp-pop,
       .nd-ctx-sub,
       .nd-ctx-pill,
-      .nd-welcome-backdrop,
-      .nd-welcome-card,
+      .nd-first-hint,
+      .nd-toast,
+      .nd-tip,
+      .nd-popover,
       .nd-lightbox,
       .nd-shortcuts-card,
       .nd-drawer,
+      .nd-drawer-item,
       .nd-sidebar,
       .nd-selected-box.nd-landed,
       .nd-set-switch::after,
@@ -11093,10 +12199,35 @@
       .nd-mode-btn,
       .nd-btn,
       .nd-dev-btn,
+      .nd-drawer-verify-btn,
+      .nd-drawer-icon-btn,
+      .nd-drawer-del-btn,
+      .nd-detail-seg-btn,
+      .nd-cp-swatch,
       .nd-set-seg-btn,
-      .nd-set-action-btn {
-        transition: none !important;
+      .nd-set-action-btn,
+      .nd-welcome-backdrop,
+      .nd-welcome-modal,
+      .nd-welcome-close,
+      .nd-welcome-start-btn {
         animation: none !important;
+        transition: opacity 120ms ease !important;
+      }
+      .nd-popover:not(.open),
+      .nd-settings-pop:not(.open),
+      .nd-cp-pop:not(.open),
+      .nd-ctx-pill:not(.open),
+      .nd-select-menu:not(.open),
+      .nd-token-menu:not(.open),
+      .nd-font-menu:not(.open),
+      .nd-capture-menu:not(.open),
+      .nd-tip:not([data-show="true"]),
+      .nd-welcome-backdrop:not(.open) .nd-welcome-modal {
+        transform: none !important;
+      }
+      .nd-first-hint:not(.open),
+      .nd-toast:not(.visible) {
+        transform: translateX(-50%) !important;
       }
     }
   `;
@@ -11118,7 +12249,7 @@
     ["Spacing Distance Guides", ["Alt", "Hover"]],
     ["Mute / Unmute Sounds", ["M"]],
     ["Switch Light / Dark Theme", ["D"]],
-    ["Collapse / Expand Orb", ["\\"]],
+    ["Collapse / Expand Dock", ["H"]],
     ["Interact / Open Menus", ["Alt", "Click"]],
     ["Freeze CSS Animations", ["⇧", "F"]],
     ["Reorder Flex Items", ["Drag"]],
@@ -11126,6 +12257,7 @@
     ["Move Flex Item Earlier / Later", ["[", "]"]],
     ["Duplicate Selected Element", ["⇧", "D"]],
     ["Inspect Raw Inner Node", ["⇧", "Click"]],
+    ["Multi-Select Elements", ["⌘/Ctrl", "Click"]],
     ["Show This Cheatsheet", ["K"]],
     ["Close Panel / Popover", ["Esc"]],
   ];
@@ -11141,6 +12273,7 @@
     h("div", { class: "nd-region-box", id: "nd-region-box" }),
     h("div", { class: "nd-hover-label", id: "nd-hover-label" }),
     h("div", { class: "nd-flash-ring", id: "nd-flash-ring" }),
+    h("div", { class: "nd-multi-layer", id: "nd-multi-layer" }),
     h("div", { class: "nd-pins-layer", id: "nd-pins-layer" }),
 
     h("div", { class: "nd-popover", id: "nd-popover", role: "dialog", "aria-label": "Add comment or tweak CSS" }, [
@@ -11151,11 +12284,6 @@
             h("span", { class: "nd-pop-selector", id: "nd-pop-selector" }),
           ]),
           h("span", { class: "nd-pop-dims", id: "nd-pop-dims" }),
-        ]),
-
-        h("div", { style: "display:none" }, [
-          h("button", { type: "button", id: "nd-tab-comment" }),
-          h("button", { type: "button", id: "nd-tab-style" }, [h("span", { id: "nd-style-count" }, "0")]),
         ]),
 
         /* Pane 1: Comment */
@@ -11172,117 +12300,6 @@
           h("textarea", { class: "nd-pop-textarea", id: "nd-pop-textarea", placeholder: "Add a comment for your agent... (Enter to add)" }),
         ]),
 
-        /* Pane 2: Live CSS Controller */
-        h("div", { class: "nd-pane", id: "nd-pane-style" }, [
-          h("div", { class: "nd-style-toolbar" }, [
-            h("span", { class: "nd-style-status", id: "nd-style-status" }, "0 tweaks"),
-            h("div", { style: "display:flex;gap:4px;" }, [
-              h("button", { type: "button", class: "nd-btn nd-icon-btn", id: "nd-tweak-undo", disabled: "true", "data-tip": "Undo" }, [iconEl("undo")]),
-              h("button", { type: "button", class: "nd-btn nd-icon-btn", id: "nd-tweak-redo", disabled: "true", "data-tip": "Redo" }, [iconEl("redo")]),
-              h("button", { type: "button", class: "nd-btn nd-icon-btn", id: "nd-tweak-reset", disabled: "true", "data-tip": "Reset CSS" }, [iconEl("reset")]),
-            ]),
-          ]),
-          h("div", { class: "nd-style-scroll" }, [
-            h("div", { class: "nd-style-group" }, [
-              h("span", { class: "nd-style-group-title" }, "Shape & Spacing"),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Radius"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-radius", min: "0", max: "64", step: "1", value: "0" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-radius" }, "0px"),
-              ]),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Padding"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-padding", min: "0", max: "64", step: "1", value: "0" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-padding" }, "0px"),
-              ]),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Gap"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-gap", min: "0", max: "48", step: "1", value: "0" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-gap" }, "0px"),
-              ]),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Opacity"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-opacity", min: "0", max: "100", step: "5", value: "100" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-opacity" }, "100%"),
-              ]),
-              h("div", { class: "nd-ctrl-2col" }, [
-                h("div", { class: "nd-field" }, [
-                  h("span", { class: "nd-ctrl-label" }, "Width"),
-                  h("input", { type: "text", class: "nd-mini-input", id: "nd-css-width", placeholder: "e.g. 240px" }),
-                ]),
-                h("div", { class: "nd-field" }, [
-                  h("span", { class: "nd-ctrl-label" }, "Height"),
-                  h("input", { type: "text", class: "nd-mini-input", id: "nd-css-height", placeholder: "e.g. 44px" }),
-                ]),
-              ]),
-            ]),
-
-            h("div", { class: "nd-style-group" }, [
-              h("span", { class: "nd-style-group-title" }, "Typography (Google Fonts)"),
-              h("div", { class: "nd-ctrl-2col" }, [
-                h("div", { class: "nd-field" }, [
-                  h("span", { class: "nd-ctrl-label" }, "Font Family"),
-                  h(
-                    "select",
-                    { class: "nd-mini-select", id: "nd-css-font" },
-                    GOOGLE_FONTS.map((f) => h("option", { value: f }, f || "Original font"))
-                  ),
-                ]),
-                h("div", { class: "nd-field" }, [
-                  h("span", { class: "nd-ctrl-label" }, "Weight"),
-                  h(
-                    "select",
-                    { class: "nd-mini-select", id: "nd-css-weight" },
-                    ["", "300", "400", "500", "600", "700", "800", "900"].map((w) =>
-                      h("option", { value: w }, w || "Original")
-                    )
-                  ),
-                ]),
-              ]),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Font Size"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-fsize", min: "10", max: "72", step: "1", value: "14" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-fsize" }, "14px"),
-              ]),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Line Ht"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-lh", min: "0.9", max: "2.2", step: "0.05", value: "1.4" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-lh" }, "1.4"),
-              ]),
-            ]),
-
-            h("div", { class: "nd-style-group" }, [
-              h("span", { class: "nd-style-group-title" }, "Colors & Border"),
-              h("div", { class: "nd-ctrl-2col" }, [
-                h("div", { class: "nd-field" }, [
-                  h("span", { class: "nd-ctrl-label" }, "Text Color"),
-                  h("div", { class: "nd-color-row" }, [
-                    h("input", { type: "color", class: "nd-color-swatch", id: "nd-css-color", value: "#0a0a0d" }),
-                    h("span", { class: "nd-color-hex", id: "nd-val-color" }, "#0a0a0d"),
-                  ]),
-                ]),
-                h("div", { class: "nd-field" }, [
-                  h("span", { class: "nd-ctrl-label" }, "Background"),
-                  h("div", { class: "nd-color-row" }, [
-                    h("input", { type: "color", class: "nd-color-swatch", id: "nd-css-bg", value: "#ffffff" }),
-                    h("span", { class: "nd-color-hex", id: "nd-val-bg" }, "#ffffff"),
-                  ]),
-                ]),
-              ]),
-              h("div", { class: "nd-ctrl-row" }, [
-                h("span", { class: "nd-ctrl-label" }, "Border"),
-                h("input", { type: "range", class: "nd-range", id: "nd-css-bw", min: "0", max: "8", step: "1", value: "0" }),
-                h("span", { class: "nd-ctrl-val", id: "nd-val-bw" }, "0px"),
-              ]),
-            ]),
-
-            h("div", { class: "nd-style-group" }, [
-              h("span", { class: "nd-style-group-title" }, "Custom CSS (Any Property)"),
-              h("input", { type: "text", class: "nd-mini-input", id: "nd-css-custom", placeholder: "e.g. letter-spacing: 0.04em; text-transform: uppercase" }),
-            ]),
-          ]),
-        ]),
-
         h("div", { class: "nd-pop-footer" }, [
           h("button", { class: "nd-btn nd-btn-danger", id: "nd-pop-delete", style: "display:none", "data-tip": "Delete" }, [
             iconEl("trash"),
@@ -11296,20 +12313,29 @@
       ]),
     ]),
 
-    h("div", { class: "nd-shell is-collapsed", id: "nd-shell" }, [
+    h("div", { class: state.collapsed ? "nd-shell is-collapsed" : "nd-shell", id: "nd-shell" }, [
       h("div", { class: "nd-drawer", id: "nd-drawer" }, [
-        h("div", { class: "nd-dither-strip" }),
         h("div", { class: "nd-drawer-header" }, [
-          h("span", { id: "nd-drawer-title" }, "Comments (0)"),
-          h("div", { style: "display:flex;align-items:center;gap:4px;" }, [
-            h("button", { class: "nd-btn nd-btn-ghost", id: "nd-verify-btn", style: "padding:2px 7px;font-size:11.5px;display:none;gap:3px;", "data-tip": "Verify tweaks against live DOM" }, [iconEl("checkCircle"), h("span", null, "Verify")]),
-            h("button", { class: "nd-btn nd-btn-danger", id: "nd-clear-item", style: "padding:2px 7px;font-size:11.5px;display:none;" }, "Clear"),
-            h("button", { class: "nd-btn nd-btn-ghost", id: "nd-sc-open", style: "padding:2px 7px;font-size:11.5px;", "data-tip": "Shortcuts", "data-kbd": "K" }, "K"),
-            h("button", { class: "nd-btn nd-btn-ghost", id: "nd-drawer-close", style: "padding:2px 6px;font-size:11.5px;" }, "Hide"),
+          h("div", { class: "nd-drawer-title-wrap" }, [
+            h("span", { class: "nd-drawer-title", id: "nd-drawer-title" }, "Comments"),
+            h("span", { class: "nd-drawer-count", id: "nd-drawer-count" }, "0"),
+          ]),
+          h("div", { class: "nd-drawer-actions" }, [
+            h("button", { type: "button", class: "nd-drawer-verify-btn", id: "nd-verify-btn", style: "display:none;", "data-tip": "Verify tweaks against live DOM" }, [iconEl("checkCircle"), h("span", null, "Verify")]),
+            h("button", { type: "button", class: "nd-drawer-icon-btn is-danger", id: "nd-clear-item", style: "display:none;", "aria-label": "Clear all comments", "data-tip": "Clear all comments" }, [iconEl("trash")]),
+            h("button", { type: "button", class: "nd-drawer-icon-btn", id: "nd-drawer-close", "aria-label": "Hide comments", "data-tip": "Hide comments (N)" }, [iconEl("x")]),
+          ]),
+        ]),
+        h("div", { class: "nd-drawer-detail-row" }, [
+          h("span", { class: "nd-drawer-detail-lbl" }, "Prompt"),
+          h("div", { class: "nd-detail-seg", id: "nd-output-detail-seg", role: "group", "aria-label": "Output detail level" }, [
+            h("button", { type: "button", class: "nd-detail-seg-btn", "data-detail": "compact", "data-tip": "Compact output (Selector + Comment + CSS diff)" }, "Compact"),
+            h("button", { type: "button", class: "nd-detail-seg-btn is-active", "data-detail": "standard", "data-tip": "Standard output (+ Component & Key Attrs)" }, "Standard"),
+            h("button", { type: "button", class: "nd-detail-seg-btn", "data-detail": "detailed", "data-tip": "Detailed forensic output (+ Bounds, HTML, Styles)" }, "Detailed"),
           ]),
         ]),
         h("div", { class: "nd-drawer-cmd-wrap" }, [
-          h("input", { type: "text", class: "nd-dd-input", id: "nd-cmd-input", placeholder: "Optional overall command for your agent...", autocomplete: "off" }),
+          h("input", { type: "text", class: "nd-drawer-cmd-input", id: "nd-cmd-input", placeholder: "Overall instruction for your AI agent...", autocomplete: "off" }),
         ]),
         h("div", { class: "nd-drawer-list", id: "nd-drawer-list" }),
       ]),
@@ -11330,7 +12356,7 @@
       ]),
 
       h("div", { class: "nd-stage" }, [
-        h("div", { class: "nd-orb-pill", id: "nd-orb-pill", "data-tip": "Open Nudge", "data-kbd": "\\" }, [
+        h("div", { class: "nd-orb-pill", id: "nd-orb-pill", "data-tip": "Expand Dock", "data-kbd": "H" }, [
           h("canvas", { class: "nd-orb-canvas", id: "nd-orb-collapsed", width: "68", height: "68" }),
           h("span", { class: "nd-orb-badge", id: "nd-orb-badge" }, "0"),
         ]),
@@ -11365,24 +12391,23 @@
               iconEl("power"),
               h("span", null, "Stop"),
             ]),
-            h("button", { class: "nd-cap nd-copy-btn", id: "nd-copy-btn", type: "button", disabled: "true", "data-tip": "Copy Context", "data-kbd": "Ctrl⇧X" }, [
+            h("button", { class: "nd-cap nd-copy-btn", id: "nd-copy-btn", type: "button", disabled: "true", "data-tip": "Copy all tweaks & comments as AI prompt", "data-kbd": "Ctrl⇧X" }, [
               h("span", { class: "t-icon-swap", id: "nd-copy-swap", "data-state": "a", "aria-hidden": "true" }, [
                 h("span", { class: "t-icon", "data-icon": "a" }, [iconEl("copy")]),
                 h("span", { class: "t-icon", "data-icon": "b" }, [iconEl("check")]),
               ]),
-              h("span", { class: "t-morph", id: "nd-copy-label", "aria-live": "polite" }, "Copy"),
+              h("span", { class: "t-morph", id: "nd-copy-label", "aria-live": "polite" }, "Copy for AI"),
             ]),
           ]),
-          h("button", { class: "nd-close-orb", id: "nd-collapse-btn", type: "button", "aria-label": "Collapse to orb", "data-tip": "Collapse", "data-kbd": "\\" }, [iconEl("x")]),
+          h("button", { class: "nd-close-orb", id: "nd-collapse-btn", type: "button", "aria-label": "Collapse Dock", "data-tip": "Collapse Dock", "data-kbd": "H" }, [iconEl("x")]),
         ]),
       ]),
     ]),
 
     h("div", { class: "nd-lightbox", id: "nd-lightbox" }, [
       h("div", { class: "nd-lightbox-card" }, [
-        h("div", { class: "nd-dither-strip" }),
         h("div", { class: "nd-lightbox-head" }, [
-          h("span", { class: "nd-lightbox-title" }, [h("span", { class: "nd-pixel-sq" }), "Annotated Screenshot"]),
+          h("span", { class: "nd-lightbox-title" }, "Annotated Screenshot"),
           h("div", { style: "display:flex;gap:6px;align-items:center;" }, [
             h("button", { class: "nd-btn", id: "nd-lb-copy-png" }, [iconEl("image"), h("span", null, "Copy PNG")]),
             h("button", { class: "nd-btn", id: "nd-lb-download" }, [iconEl("download"), h("span", null, "Save PNG")]),
@@ -11397,9 +12422,8 @@
 
     h("div", { class: "nd-lightbox nd-shortcuts-modal", id: "nd-shortcuts-modal" }, [
       h("div", { class: "nd-shortcuts-card" }, [
-        h("div", { class: "nd-dither-strip" }),
         h("div", { class: "nd-lightbox-head" }, [
-          h("span", { class: "nd-lightbox-title" }, [h("span", { class: "nd-pixel-sq" }), "Keyboard Shortcuts"]),
+          h("span", { class: "nd-lightbox-title" }, "Keyboard Shortcuts"),
           h("button", { class: "nd-btn nd-btn-ghost nd-icon-btn", id: "nd-sc-close" }, [iconEl("x")]),
         ]),
         h("div", { class: "nd-sc-list" }, shortcutRows.map(([label, keys]) =>
@@ -11432,7 +12456,6 @@
             "aria-label": state.sidebarSide === "left" ? "Move sidebar to right" : "Move sidebar to left",
             "data-tip": state.sidebarSide === "left" ? "Move sidebar to right" : "Move sidebar to left",
           }, [iconEl(state.sidebarSide === "left" ? "panelRight" : "panelLeft")]),
-          h("button", { type: "button", class: "nd-btn nd-btn-ghost nd-icon-btn", id: "nd-sb-settings-btn", "aria-label": "Settings", "data-tip": "Settings" }, [iconEl("slidersHorizontal")]),
           h("button", { type: "button", class: "nd-btn nd-btn-ghost nd-icon-btn", id: "nd-sb-close", "data-tip": "Close Sidebar" }, [iconEl("x")]),
         ]),
       ]),
@@ -11503,7 +12526,6 @@
       ]),
       h("div", { class: "nd-cp-inputs-row" }, [
         h("input", { type: "text", class: "nd-mini-input", id: "nd-cp-hex-input", placeholder: "#111111", "aria-label": "Color value" }),
-        h("input", { type: "text", class: "nd-cp-opacity-input", id: "nd-cp-opacity-input", value: "100%", "aria-label": "Opacity percentage", "data-tip": "Opacity %" }),
       ]),
       h("div", { class: "nd-cp-meta-row" }, [
         h("button", { type: "button", class: "nd-cp-fmt-select nd-select-trigger compact", id: "nd-cp-fmt-select", role: "combobox", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": "Color format", "data-value": "HEX" }, [
@@ -11514,6 +12536,12 @@
         h("button", { type: "button", class: "nd-btn", id: "nd-cp-none-btn", style: "height:30px;padding:0 10px;font-size:11.5px;" }, "None"),
       ]),
       h("div", { class: "nd-cp-presets", id: "nd-cp-presets" }),
+      h("div", { class: "nd-cp-oklch-wrap" }, [
+        h("div", { class: "nd-cp-oklch-head" }, [
+          h("span", { class: "nd-cp-oklch-title" }, "OKLCH Palette"),
+        ]),
+        h("div", { class: "nd-cp-oklch-palette", id: "nd-cp-oklch-palette" }),
+      ]),
       h("div", { class: "nd-cp-tokens-wrap", id: "nd-cp-tokens-wrap", style: "display:none" }, [
         h("div", { class: "nd-cp-search-wrap" }, [
           h("span", { class: "nd-cp-search-icon" }, [iconEl("search")]),
@@ -11574,15 +12602,21 @@
         ]),
         h("button", { type: "button", class: "nd-set-switch", id: "nd-set-dev-sw", role: "switch", "aria-checked": "false", "aria-label": "Toggle Dev Mode" }),
       ]),
-      h("div", { class: "nd-set-row", "data-tip": "Auto-load Nudge orb on every website" }, [
+      h("div", { class: "nd-set-row", "data-tip": "Keep the Nudge orb static to save battery" }, [
         h("div", { class: "nd-set-label" }, [
-          h("span", { class: "nd-set-name" }, "Always On"),
-          h("span", { class: "nd-set-sub" }, "Auto-start on websites"),
+          h("span", { class: "nd-set-name" }, "Pause Orb Motion"),
+          h("span", { class: "nd-set-sub" }, "Keep orb static on hover"),
         ]),
-        h("button", { type: "button", class: "nd-set-switch", id: "nd-set-always-on", role: "switch", "aria-checked": "false", "aria-label": "Toggle Always On", "data-tip": "Auto-load Nudge orb on every website" }),
+        h("button", { type: "button", class: "nd-set-switch", id: "nd-set-pause-anim", role: "switch", "aria-checked": "false", "aria-label": "Toggle Pause Orb Motion" }),
+      ]),
+      h("div", { class: "nd-set-row", "data-tip": "Auto-load Nudge orb on this site" }, [
+        h("div", { class: "nd-set-label" }, [
+          h("span", { class: "nd-set-name" }, "Always On (This Site)"),
+          h("span", { class: "nd-set-sub" }, "Auto-start on this site"),
+        ]),
+        h("button", { type: "button", class: "nd-set-switch", id: "nd-set-always-on", role: "switch", "aria-checked": "false", "aria-label": "Toggle Always On for This Site", "data-tip": "Auto-load Nudge orb on this site" }),
       ]),
       h("div", { class: "nd-set-actions" }, [
-        h("button", { type: "button", class: "nd-set-action-btn", id: "nd-set-reset-all", "data-tip": "Revert all live CSS tweaks" }, [iconEl("reset"), h("span", null, "Reset All (⇧R)")]),
         h("button", { type: "button", class: "nd-set-action-btn", id: "nd-set-shortcuts", "data-tip": "Keyboard Shortcuts" }, "Shortcuts (K)"),
       ]),
     ]),
@@ -11598,7 +12632,7 @@
           ]),
         ]),
         h("div", { class: "nd-dev-head-actions" }, [
-          h("button", { type: "button", class: "nd-dev-btn primary", id: "nd-dev-copy-all", "data-tip": "Copy all captured errors for AI agent" }, [iconEl("copy"), h("span", null, "Copy All")]),
+          h("button", { type: "button", class: "nd-dev-btn primary", id: "nd-dev-copy-all", "data-tip": "Copy captured console errors" }, [iconEl("copy"), h("span", null, "Copy Errors")]),
           h("button", { type: "button", class: "nd-dev-btn", id: "nd-dev-clear-btn", "data-tip": "Clear current list" }, "Clear"),
           h("button", { type: "button", class: "nd-cp-close", id: "nd-dev-panel-close", "aria-label": "Close Dev Panel", "data-tip": "Close" }, [iconEl("x")]),
         ]),
@@ -11633,61 +12667,84 @@
     ]),
     h("div", { class: "nd-grad-overlay", id: "nd-grad-overlay" }),
     h("div", { class: "nd-guides-layer", id: "nd-guides-layer" }),
-    h("div", { class: "nd-welcome-backdrop", id: "nd-welcome-backdrop" }, [
-      h("div", { class: "nd-welcome-card" }, [
-        h("div", { class: "nd-welcome-top" }, [
+    h("div", { class: "nd-first-hint", id: "nd-first-hint", role: "status", "aria-live": "polite" }, [
+      h("span", { class: "nd-first-hint-text" }, [
+        "Click any element to tweak or comment · ",
+        h("kbd", { class: "nd-kbd" }, "Cmd+Click"),
+        " multi-select · ",
+        h("kbd", { class: "nd-kbd" }, "B"),
+        " Browse · ",
+        h("kbd", { class: "nd-kbd" }, "K"),
+        " Shortcuts",
+      ]),
+      h("button", { type: "button", class: "nd-first-hint-close", id: "nd-first-hint-close", "aria-label": "Dismiss hint", "data-tip": "Dismiss" }, [iconEl("x")]),
+    ]),
+    h("div", { class: "nd-welcome-backdrop", id: "nd-welcome-backdrop", role: "dialog", "aria-modal": "true", "aria-labelledby": "nd-welcome-title", "aria-hidden": "true" }, [
+      h("div", { class: "nd-welcome-modal", id: "nd-welcome-modal" }, [
+        h("div", { class: "nd-welcome-head" }, [
           h("div", { class: "nd-welcome-brand" }, [
-            h("img", { class: "nd-welcome-logo", src: ICON_URI, alt: "Nudge" }),
-            h("div", null, [
-              h("h3", { class: "nd-welcome-title" }, "Quick Controls Guide"),
-              h("p", { class: "nd-welcome-sub" }, "Inspect, tweak live CSS, pin notes & copy clean context for your AI agent."),
+            h("div", { class: "nd-welcome-logo-wrap" }, [
+              h("img", { class: "nd-welcome-logo", src: ICON_URI, alt: "Nudge" }),
+            ]),
+            h("div", { class: "nd-welcome-head-copy" }, [
+              h("h2", { class: "nd-welcome-title", id: "nd-welcome-title" }, "Welcome to Nudge"),
+              h("p", { class: "nd-welcome-sub" }, "Click any element to tweak visually, copy full-state components, or send exact diffs to your AI coding agent."),
             ]),
           ]),
-          h("button", { type: "button", class: "nd-cp-close", id: "nd-welcome-close", "data-tip": "Close" }, [iconEl("x")]),
+          h("button", { type: "button", class: "nd-welcome-close", id: "nd-welcome-close", "aria-label": "Close startup guide", "data-tip": "Close (Esc)" }, [iconEl("x")]),
         ]),
         h("div", { class: "nd-welcome-grid" }, [
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Quick Comment"), h("span", { class: "nd-welcome-kbd" }, "C")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Toggle Figma-style comment cursor to click & pin notes directly."),
+          h("div", { class: "nd-welcome-card" }, [
+            h("div", { class: "nd-welcome-card-top" }, [
+              h("kbd", { class: "nd-welcome-key" }, "Click"),
+              h("span", { class: "nd-welcome-card-title" }, "Inspect & Tweak"),
+            ]),
+            h("p", { class: "nd-welcome-card-desc" }, "Live edits auto-save for Copy for AI"),
           ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Drag-Scrub Numbers"), h("span", { class: "nd-welcome-kbd" }, "Drag ↔")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Drag left/right on any size or spacing input (Shift for 5×)."),
+          h("div", { class: "nd-welcome-card" }, [
+            h("div", { class: "nd-welcome-card-top" }, [
+              h("kbd", { class: "nd-welcome-key" }, "C"),
+              h("span", { class: "nd-welcome-card-title" }, "Pin Comment"),
+            ]),
+            h("p", { class: "nd-welcome-card-desc" }, "Drop numbered notes or Cmd+Click multi-select"),
           ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Hold to Compare"), h("span", { class: "nd-welcome-kbd" }, "\\")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Hold backslash or the split icon to flash original vs tweaked."),
+          h("div", { class: "nd-welcome-card" }, [
+            h("div", { class: "nd-welcome-card-top" }, [
+              h("kbd", { class: "nd-welcome-key" }, "</>"),
+              h("span", { class: "nd-welcome-card-title" }, "Copy Component"),
+            ]),
+            h("p", { class: "nd-welcome-card-desc" }, "Full HTML + CSS + States + Tokens"),
           ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Spacing Guides"), h("span", { class: "nd-welcome-kbd" }, "Alt + Hover")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Measure live pixel distances from the selected element."),
+          h("div", { class: "nd-welcome-card" }, [
+            h("div", { class: "nd-welcome-card-top" }, [
+              h("kbd", { class: "nd-welcome-key" }, "B"),
+              h("span", { class: "nd-welcome-card-title" }, "Browse Mode"),
+            ]),
+            h("p", { class: "nd-welcome-card-desc" }, "Normal clicks, single-key shortcuts paused"),
           ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Undo / Redo"), h("span", { class: "nd-welcome-kbd" }, "Ctrl Z / Y")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Step back/forward or click any blue dot to reset one property."),
+          h("div", { class: "nd-welcome-card" }, [
+            h("div", { class: "nd-welcome-card-top" }, [
+              h("kbd", { class: "nd-welcome-key" }, "\\"),
+              h("span", { class: "nd-welcome-card-title" }, "Hold to Compare"),
+            ]),
+            h("p", { class: "nd-welcome-card-desc" }, "Flash original vs. your live edits"),
           ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Reset Page Tweaks"), h("span", { class: "nd-welcome-kbd" }, "⇧ R")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Revert every live CSS tweak on the screen in one click."),
-          ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Reorder Flex Items"), h("span", { class: "nd-welcome-kbd" }, "Drag")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Plain click & drag any flex item (or press [ / ]) to reorder live."),
-          ]),
-          h("div", { class: "nd-welcome-item" }, [
-            h("div", { class: "nd-welcome-item-head" }, [h("span", null, "Region Box Select"), h("span", { class: "nd-welcome-kbd" }, "Ctrl + Drag")]),
-            h("div", { class: "nd-welcome-item-desc" }, "Hold Ctrl (or Cmd) and drag to draw a region annotation box."),
+          h("div", { class: "nd-welcome-card" }, [
+            h("div", { class: "nd-welcome-card-top" }, [
+              h("kbd", { class: "nd-welcome-key" }, "H / K"),
+              h("span", { class: "nd-welcome-card-title" }, "Dock & Shortcuts"),
+            ]),
+            h("p", { class: "nd-welcome-card-desc" }, "Collapse dock or view all keys"),
           ]),
         ]),
-        h("div", { class: "nd-welcome-footer" }, [
-          h("span", { class: "nd-welcome-hint" }, "Press K anytime to view all shortcuts."),
-          h("button", { type: "button", class: "nd-btn nd-btn-primary", id: "nd-welcome-start" }, "Start Nudging"),
+        h("div", { class: "nd-welcome-foot" }, [
+          h("span", { class: "nd-welcome-foot-hint" }, "Shown once · press K anytime for all shortcuts"),
+          h("button", { type: "button", class: "nd-welcome-start-btn", id: "nd-welcome-start-btn" }, "Start Nudging"),
         ]),
       ]),
     ]),
     h("div", { class: "nd-tip", id: "nd-tip", role: "tooltip", "data-show": "false" }),
     h("div", { class: "nd-toast", id: "nd-toast" }, [
-      h("span", { class: "nd-pixel-sq" }),
       h("span", { id: "nd-toast-msg" }, "Copied"),
     ]),
   ]);
@@ -11707,6 +12764,8 @@
   const elDragLine = $("nd-drag-line");
   const elRegionBox = $("nd-region-box");
   const elHoverLabel = $("nd-hover-label");
+  const elMultiLayer = $("nd-multi-layer");
+  const elOutputDetailSeg = $("nd-output-detail-seg");
   const elFlashRing = $("nd-flash-ring");
   const elPinsLayer = $("nd-pins-layer");
   const elPopover = $("nd-popover");
@@ -11718,140 +12777,22 @@
   const elPopQuote = $("nd-pop-quote");
   const elIntents = $("nd-intents");
   const elPopTextarea = $("nd-pop-textarea");
-  const elTabComment = $("nd-tab-comment");
-  const elTabStyle = $("nd-tab-style");
-  const elPaneComment = $("nd-pane-comment");
-  const elPaneStyle = $("nd-pane-style");
-  const elStyleCount = $("nd-style-count");
-  const elStyleStatus = $("nd-style-status");
-  const elTweakUndo = $("nd-tweak-undo");
-  const elTweakRedo = $("nd-tweak-redo");
-  const elTweakReset = $("nd-tweak-reset");
-
-  const elCssRadius = $("nd-css-radius");
-  const elValRadius = $("nd-val-radius");
-  const elCssPadding = $("nd-css-padding");
-  const elValPadding = $("nd-val-padding");
-  const elCssGap = $("nd-css-gap");
-  const elValGap = $("nd-val-gap");
-  const elCssOpacity = $("nd-css-opacity");
-  const elValOpacity = $("nd-val-opacity");
-  const elCssWidth = $("nd-css-width");
-  const elCssHeight = $("nd-css-height");
-  const elCssFont = $("nd-css-font");
-  const elCssWeight = $("nd-css-weight");
-  const elCssFsize = $("nd-css-fsize");
-  const elValFsize = $("nd-val-fsize");
-  const elCssLh = $("nd-css-lh");
-  const elValLh = $("nd-val-lh");
-  const elCssColor = $("nd-css-color");
-  const elValColor = $("nd-val-color");
-  const elCssBg = $("nd-css-bg");
-  const elValBg = $("nd-val-bg");
-  const elCssBw = $("nd-css-bw");
-  const elValBw = $("nd-val-bw");
-  const elCssCustom = $("nd-css-custom");
-
-  function setPopTab(tab) {
-    state.popTab = tab;
-    elTabComment.classList.toggle("active", tab === "comment");
-    elTabStyle.classList.toggle("active", tab === "style");
-    elPaneComment.classList.toggle("active", tab === "comment");
-    elPaneStyle.classList.toggle("active", tab === "style");
-  }
-
   function syncTweakMetaUI() {
     const cnt = countActiveTweaks(currentTweaks());
-    elStyleCount.textContent = String(cnt);
-    elStyleCount.classList.toggle("visible", cnt > 0);
-    elStyleStatus.textContent = cnt === 1 ? "1 CSS tweak" : `${cnt} CSS tweaks`;
-    elTweakUndo.disabled = tweakSession.index <= 0;
-    elTweakRedo.disabled = tweakSession.index >= tweakSession.history.length - 1;
-    elTweakReset.disabled = cnt === 0;
     if (typeof elSbStatus !== "undefined" && elSbStatus) {
-      if (elSbStatus) elSbStatus.textContent = cnt === 1 ? "1 CSS tweak" : `${cnt} CSS tweaks`;
+      elSbStatus.textContent = cnt === 1 ? "1 CSS tweak" : `${cnt} CSS tweaks`;
       if (elSbUndo) elSbUndo.disabled = tweakSession.index <= 0;
       if (elSbRedo) elSbRedo.disabled = tweakSession.index >= tweakSession.history.length - 1;
       if (elSbReset) elSbReset.disabled = cnt === 0;
-    if (elSbResetAllBtn) elSbResetAllBtn.disabled = tweakedElementsSet.size === 0 && cnt === 0;
+      if (elSbResetAllBtn) elSbResetAllBtn.disabled = tweakedElementsSet.size === 0 && cnt === 0;
       if (state.sidebarOpen && state.sidebarTab === "code") renderSidebarCode();
     }
+    if (typeof renderDockState === "function") renderDockState();
   }
 
   function syncTweakControlsUI() {
-    const el = tweakSession.el;
-    const tw = currentTweaks();
-    const cs = el && document.contains(el) ? window.getComputedStyle(el) : null;
-
-    const rNum = Math.round(parseFloat(tw["border-radius"] || (cs && cs.borderRadius) || 0)) || 0;
-    elCssRadius.value = String(Math.min(64, rNum));
-    elValRadius.textContent = `${rNum}px`;
-
-    const pNum = Math.round(parseFloat(tw.padding || (cs && cs.paddingTop) || 0)) || 0;
-    elCssPadding.value = String(Math.min(64, pNum));
-    elValPadding.textContent = `${pNum}px`;
-
-    const gNum = Math.round(parseFloat(tw.gap || (cs && cs.gap) || 0)) || 0;
-    elCssGap.value = String(Math.min(48, gNum));
-    elValGap.textContent = `${gNum}px`;
-
-    const opPct = Math.round(parseFloat(tw.opacity || (cs && cs.opacity) || 1) * 100);
-    elCssOpacity.value = String(Math.max(0, Math.min(100, opPct)));
-    elValOpacity.textContent = `${opPct}%`;
-
-    elCssWidth.value = tw.width || "";
-    elCssHeight.value = tw.height || "";
-
-    const famRaw = (tw["font-family"] || "").replace(/["']/g, "").split(",")[0].trim();
-    elCssFont.value = GOOGLE_FONTS.includes(famRaw) ? famRaw : "";
-    elCssWeight.value = tw["font-weight"] || "";
-
-    const fsNum = Math.round(parseFloat(tw["font-size"] || (cs && cs.fontSize) || 14)) || 14;
-    elCssFsize.value = String(Math.max(10, Math.min(72, fsNum)));
-    elValFsize.textContent = `${fsNum}px`;
-
-    const lhRaw = tw["line-height"] || (cs && cs.lineHeight && cs.fontSize ? (parseFloat(cs.lineHeight) / parseFloat(cs.fontSize)).toFixed(2) : "1.4");
-    const lhNum = isNaN(parseFloat(lhRaw)) ? 1.4 : parseFloat(lhRaw);
-    elCssLh.value = String(Math.max(0.9, Math.min(2.2, lhNum)));
-    elValLh.textContent = lhNum.toFixed(2);
-
-    const colHex = tw.color && tw.color.startsWith("#") ? tw.color : rgbToHex((cs && cs.color) || "#0a0a0d");
-    elCssColor.value = colHex;
-    elValColor.textContent = colHex;
-
-    const bgHex = tw["background-color"] && tw["background-color"].startsWith("#") ? tw["background-color"] : rgbToHex((cs && cs.backgroundColor) || "#ffffff");
-    elCssBg.value = bgHex;
-    elValBg.textContent = bgHex;
-
-    const bwNum = Math.round(parseFloat(tw["border-width"] || (cs && cs.borderTopWidth) || 0)) || 0;
-    elCssBw.value = String(Math.min(8, bwNum));
-    elValBw.textContent = `${bwNum}px`;
-
-    elCssCustom.value = tw.__custom__ || "";
     syncTweakMetaUI();
   }
-
-  elTabComment.addEventListener("click", () => { playSound("modeSwitch"); setPopTab("comment"); });
-  elTabStyle.addEventListener("click", () => { playSound("modeSwitch"); setPopTab("style"); syncTweakControlsUI(); });
-
-  elTweakUndo.addEventListener("click", undoTweak);
-  elTweakRedo.addEventListener("click", redoTweak);
-  elTweakReset.addEventListener("click", resetTweaks);
-
-  elCssRadius.addEventListener("input", () => { elValRadius.textContent = `${elCssRadius.value}px`; setTweakProp("border-radius", `${elCssRadius.value}px`); });
-  elCssPadding.addEventListener("input", () => { elValPadding.textContent = `${elCssPadding.value}px`; setTweakProp("padding", `${elCssPadding.value}px`); });
-  elCssGap.addEventListener("input", () => { elValGap.textContent = `${elCssGap.value}px`; setTweakProp("gap", `${elCssGap.value}px`); });
-  elCssOpacity.addEventListener("input", () => { elValOpacity.textContent = `${elCssOpacity.value}%`; setTweakProp("opacity", (Number(elCssOpacity.value) / 100).toFixed(2)); });
-  elCssWidth.addEventListener("change", () => setTweakProp("width", elCssWidth.value.trim(), true));
-  elCssHeight.addEventListener("change", () => setTweakProp("height", elCssHeight.value.trim(), true));
-  elCssFont.addEventListener("change", () => setTweakProp("font-family", elCssFont.value ? `"${elCssFont.value}", sans-serif` : "", true));
-  elCssWeight.addEventListener("change", () => setTweakProp("font-weight", elCssWeight.value, true));
-  elCssFsize.addEventListener("input", () => { elValFsize.textContent = `${elCssFsize.value}px`; setTweakProp("font-size", `${elCssFsize.value}px`); });
-  elCssLh.addEventListener("input", () => { elValLh.textContent = Number(elCssLh.value).toFixed(2); setTweakProp("line-height", elCssLh.value); });
-  elCssColor.addEventListener("input", () => { elValColor.textContent = elCssColor.value; setTweakProp("color", elCssColor.value); });
-  elCssBg.addEventListener("input", () => { elValBg.textContent = elCssBg.value; setTweakProp("background-color", elCssBg.value); });
-  elCssBw.addEventListener("input", () => { elValBw.textContent = `${elCssBw.value}px`; setTweakProp("border-width", `${elCssBw.value}px`); });
-  elCssCustom.addEventListener("change", () => setTweakProp("__custom__", elCssCustom.value.trim(), true));
 
   // ---------------------------------------------------------------------------
   // Nudge v8.0: Contextual Floating Pill + DialKit Resizable Sidebar + Steppers
@@ -11925,7 +12866,7 @@
   if (elSbCompare) {
     elSbCompare.addEventListener("pointerdown", (e) => {
       e.preventDefault();
-      elSbCompare.setPointerCapture(e.pointerId);
+      try { elSbCompare.setPointerCapture(e.pointerId); } catch (_) {}
       beginCompareOriginal();
     });
     elSbCompare.addEventListener("pointerup", endCompareOriginal);
@@ -12018,8 +12959,6 @@
     if (sp) sp.classList.remove("open");
     const sb1 = $("nd-settings-btn");
     if (sb1) sb1.classList.remove("is-active");
-    const sb2 = $("nd-sb-settings-btn");
-    if (sb2) sb2.classList.remove("is-active");
   }
 
   let _activeSelectSession = null;
@@ -12312,6 +13251,9 @@
         showToast("Crop cancelled (area too small)");
       }
     });
+    elCropOverlay.addEventListener("pointercancel", () => {
+      if (cropDragState && cropDragState.active) cancelCropCapture();
+    });
   }
 
   // Central cleanup so zero ghost menus/guides ever remain on Stop / Close / Esc / Switch
@@ -12335,8 +13277,13 @@
       state.devPanelOpen = false;
       const dp = $("nd-dev-panel");
       if (dp) dp.classList.remove("open");
+      const fh = $("nd-first-hint");
+      if (fh) fh.classList.remove("open");
       const wb = $("nd-welcome-backdrop");
-      if (wb) wb.classList.remove("open");
+      if (wb) {
+        wb.classList.remove("open");
+        wb.setAttribute("aria-hidden", "true");
+      }
     }
   }
 
@@ -12698,43 +13645,148 @@
     return h("div", { class: "nd-font-picker" }, [trigger]);
   }
 
-  // One-Time First-Launch Welcome Guide (top frame only, stored once per install)
+  // Non-Blocking First-Launch Hint Pill & One-Time Startup Guide Modal (top frame only, non-conflicting)
+  const elFirstHint = $("nd-first-hint");
+  const elFirstHintClose = $("nd-first-hint-close");
   const elWelcomeBackdrop = $("nd-welcome-backdrop");
+  const elWelcomeModal = $("nd-welcome-modal");
   const elWelcomeClose = $("nd-welcome-close");
-  const elWelcomeStart = $("nd-welcome-start");
-  const WELCOME_KEY = "nudge_onboarded_v9";
+  const elWelcomeStartBtn = $("nd-welcome-start-btn");
+  const WELCOME_KEY = "nudge_first_hint_v11";
+  const STARTUP_GUIDE_KEY = "nudge_startup_guide_v11";
 
-  function dismissWelcomeGuide() {
-    if (elWelcomeBackdrop) elWelcomeBackdrop.classList.remove("open");
+  function dismissFirstHint() {
+    if (elFirstHint) elFirstHint.classList.remove("open");
     try {
       if (api && api.storage && api.storage.local) api.storage.local.set({ [WELCOME_KEY]: true });
     } catch (_) {}
     window.__NUDGE_WELCOMED__ = true;
   }
 
-  if (elWelcomeClose) elWelcomeClose.addEventListener("click", dismissWelcomeGuide);
-  if (elWelcomeStart) elWelcomeStart.addEventListener("click", dismissWelcomeGuide);
-  if (elWelcomeBackdrop) {
-    elWelcomeBackdrop.addEventListener("click", (e) => {
-      if (e.target === elWelcomeBackdrop) dismissWelcomeGuide();
+  function dismissStartupGuide() {
+    if (elWelcomeBackdrop) {
+      elWelcomeBackdrop.classList.remove("open");
+      elWelcomeBackdrop.setAttribute("aria-hidden", "true");
+    }
+    if (elFirstHint) elFirstHint.classList.remove("open");
+    window.__NUDGE_STARTUP_GUIDED__ = true;
+    window.__NUDGE_WELCOMED__ = true;
+    let persistedToExt = false;
+    try {
+      if (api && api.storage && api.storage.local && api.storage.local.set) {
+        api.storage.local.set({ [STARTUP_GUIDE_KEY]: true, [WELCOME_KEY]: true });
+        persistedToExt = true;
+      }
+    } catch (_) {}
+    if (!persistedToExt) {
+      try {
+        if (window.localStorage) window.localStorage.setItem(STARTUP_GUIDE_KEY, "1");
+      } catch (_) {}
+    }
+  }
+
+  if (elFirstHintClose) {
+    elFirstHintClose.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismissFirstHint();
     });
   }
 
-  function maybeShowFirstLaunchGuide() {
-    if (IS_CHILD_FRAME || !elWelcomeBackdrop) return;
-    const checkLocal = () => {
-      if (window.__NUDGE_WELCOMED__) return;
-      elWelcomeBackdrop.classList.add("open");
+  if (elWelcomeModal) {
+    elWelcomeModal.addEventListener("click", (e) => {
+      e.stopPropagation();
+    });
+  }
+
+  if (elWelcomeBackdrop) {
+    elWelcomeBackdrop.addEventListener("click", (e) => {
+      if (e.target === elWelcomeBackdrop) {
+        e.stopPropagation();
+        dismissStartupGuide();
+      }
+    });
+  }
+
+  if (elWelcomeClose) {
+    elWelcomeClose.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismissStartupGuide();
+    });
+  }
+
+  if (elWelcomeStartBtn) {
+    elWelcomeStartBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismissStartupGuide();
+    });
+  }
+
+  function maybeShowFirstLaunchHint() {
+    if (IS_CHILD_FRAME || IS_AUTO_START || !elFirstHint) return;
+    if (elWelcomeBackdrop && elWelcomeBackdrop.classList.contains("open")) return;
+    const showHint = () => {
+      if (window.__NUDGE_WELCOMED__ || !state.active) return;
+      if (elWelcomeBackdrop && elWelcomeBackdrop.classList.contains("open")) return;
+      elFirstHint.classList.add("open");
     };
     if (api && api.storage && api.storage.local && api.storage.local.get) {
-      api.storage.local.get(WELCOME_KEY).then((res) => {
-        if (!res || !res[WELCOME_KEY]) checkLocal();
-      }).catch(checkLocal);
+      try {
+        const ret = api.storage.local.get(WELCOME_KEY);
+        if (ret && typeof ret.then === "function") {
+          ret.then((res) => {
+            if (!res || !res[WELCOME_KEY]) showHint();
+          }).catch(showHint);
+        } else {
+          api.storage.local.get(WELCOME_KEY, (res) => {
+            if (!res || !res[WELCOME_KEY]) showHint();
+          });
+        }
+      } catch (_) {
+        showHint();
+      }
     } else {
-      checkLocal();
+      showHint();
     }
   }
-  setTimeout(maybeShowFirstLaunchGuide, 450);
+
+  function maybeShowStartupGuide() {
+    if (IS_CHILD_FRAME || IS_AUTO_START || !elWelcomeBackdrop) return;
+    const openGuide = () => {
+      if (window.__NUDGE_STARTUP_GUIDED__ || !state.active) return;
+      if (elFirstHint) elFirstHint.classList.remove("open");
+      elWelcomeBackdrop.classList.add("open");
+      elWelcomeBackdrop.setAttribute("aria-hidden", "false");
+    };
+    const onSeen = () => {
+      maybeShowFirstLaunchHint();
+    };
+    if (api && api.storage && api.storage.local && api.storage.local.get) {
+      try {
+        const ret = api.storage.local.get(STARTUP_GUIDE_KEY);
+        if (ret && typeof ret.then === "function") {
+          ret.then((res) => {
+            if (!res || !res[STARTUP_GUIDE_KEY]) openGuide();
+            else onSeen();
+          }).catch(openGuide);
+        } else {
+          api.storage.local.get(STARTUP_GUIDE_KEY, (res) => {
+            if (!res || !res[STARTUP_GUIDE_KEY]) openGuide();
+            else onSeen();
+          });
+        }
+      } catch (_) {
+        openGuide();
+      }
+    } else {
+      let seen = false;
+      try {
+        seen = !!(window.localStorage && window.localStorage.getItem(STARTUP_GUIDE_KEY));
+      } catch (_) {}
+      if (!seen) openGuide();
+      else onSeen();
+    }
+  }
+  requestAnimationFrame(() => setTimeout(maybeShowStartupGuide, 16));
 
   const elSbResetAllBtn = $("nd-sb-reset-all-btn");
   if (elSbResetAllBtn) elSbResetAllBtn.addEventListener("click", () => resetAllPageTweaks(false));
@@ -12904,6 +13956,7 @@
         emit(scrub.startVal + delta);
       });
       targetEl.addEventListener("pointerup", () => { scrub = null; });
+      targetEl.addEventListener("pointercancel", () => { scrub = null; });
     };
     attachScrub(input);
     attachScrub(unitSpan);
@@ -12939,6 +13992,7 @@
 
     const updateFromClientX = (clientX) => {
       const r = row.getBoundingClientRect();
+      if (!r || r.width <= 0) return;
       const ratio = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
       pct = Math.round(ratio * 100);
       fill.style.width = `${pct}%`;
@@ -12948,17 +14002,19 @@
     };
 
     let dragging = false;
+    const stopOpacityDrag = () => {
+      dragging = false;
+      row.classList.remove("is-active");
+    };
     row.addEventListener("pointerdown", (e) => {
       dragging = true;
       row.classList.add("is-active");
-      row.setPointerCapture(e.pointerId);
+      try { row.setPointerCapture(e.pointerId); } catch (_) {}
       updateFromClientX(e.clientX);
     });
     row.addEventListener("pointermove", (e) => { if (dragging) updateFromClientX(e.clientX); });
-    row.addEventListener("pointerup", () => {
-      dragging = false;
-      row.classList.remove("is-active");
-    });
+    row.addEventListener("pointerup", stopOpacityDrag);
+    row.addEventListener("pointercancel", stopOpacityDrag);
     return row;
   }
 
@@ -13001,8 +14057,8 @@
   const elCpTokenSearch = $("nd-cp-token-search");
   const elCpTokenCount = $("nd-cp-token-count");
   const elCpPresets = $("nd-cp-presets");
+  const elCpOklchPalette = $("nd-cp-oklch-palette");
   const elCpHexInput = $("nd-cp-hex-input");
-  const elCpOpacityInput = $("nd-cp-opacity-input");
   const elCpFmtSelect = $("nd-cp-fmt-select");
   const elCpEyedropper = $("nd-cp-eyedropper");
   const elCpNoneBtn = $("nd-cp-none-btn");
@@ -13013,6 +14069,19 @@
   const CP_PRESETS = [
     "#0A0A0D", "#27272A", "#52525B", "#A1A1AA", "#E4E4E7", "#F4F4F5", "#FFFFFF",
     "#2563EB", "#3B82F6", "#0EA5E9", "#10B981", "#F59E0B", "#FF5A1F", "#EF4444",
+  ];
+
+  const CP_OKLCH_PRESETS = [
+    "oklch(0.18 0.01 260)",
+    "oklch(0.42 0.02 260)",
+    "oklch(0.74 0.01 260)",
+    "oklch(0.96 0.005 260)",
+    "oklch(0.62 0.21 259)",
+    "oklch(0.65 0.22 25)",
+    "oklch(0.72 0.19 145)",
+    "oklch(0.78 0.17 85)",
+    "oklch(0.60 0.24 305)",
+    "oklch(0.68 0.16 205)",
   ];
 
   const cpState = {
@@ -13034,7 +14103,7 @@
       { pos: 100, h: 270, s: 0.72, v: 0.92, a: 1 },
     ],
     activeStop: 0,
-    format: "HEX", // "HEX" | "RGB" | "HSL"
+    format: "HEX", // "HEX" | "RGB" | "HSL" | "OKLCH"
     tokenSearch: "",
     openFolders: new Set(),
     cachedColorTokens: [],
@@ -13045,10 +14114,19 @@
   function formatCpDisplayColor(h, s, v, a, fmt) {
     const alpha = Math.max(0, Math.min(1, Math.round((a ?? 1) * 100) / 100));
     const { r, g, b } = hsvToRgb(h, s, v);
+    if (fmt === "OKLCH") {
+      if (FC && typeof FC.rgbaToOklchString === "function") {
+        return FC.rgbaToOklchString(r, g, b, alpha);
+      }
+      return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
+    }
     if (fmt === "RGB") {
       return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
     }
     if (fmt === "HSL") {
+      if (FC && typeof FC.rgbaToHslString === "function") {
+        return FC.rgbaToHslString(r, g, b, alpha);
+      }
       const rn = r / 255, gn = g / 255, bn = b / 255;
       const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
       const l = (max + min) / 2;
@@ -13201,6 +14279,16 @@
   function parseColorToHsva(str) {
     if (!str || str === "transparent") return { h: 215, s: 0.8, v: 0.9, a: 1 };
     const s = str.trim();
+    if (FC && typeof FC.parseColorRgba === "function") {
+      const parsed = FC.parseColorRgba(s);
+      if (parsed) {
+        const toH = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+        const hex = "#" + toH(parsed.r) + toH(parsed.g) + toH(parsed.b);
+        const hsv = hexToHsv(hex);
+        const a = Math.max(0, Math.min(1, Number.isFinite(parsed.a) ? parsed.a : 1));
+        return { ...hsv, a };
+      }
+    }
     if (s.startsWith("#")) {
       const hsv = hexToHsv(s.slice(0, 7));
       return { ...hsv, a: 1 };
@@ -13230,6 +14318,8 @@
     if (!cpState.onPick) return;
     if (cpState.mode === "gradient" && cpState.allowGradient) {
       cpState.onPick(buildGradientCssString());
+    } else if (cpState.format === "OKLCH") {
+      cpState.onPick(formatCpDisplayColor(cpState.h, cpState.s, cpState.v, cpState.a, "OKLCH"));
     } else {
       cpState.onPick(hsvaToCss(cpState.h, cpState.s, cpState.v, cpState.a));
     }
@@ -13809,9 +14899,6 @@
     elCpAlphaThumb.style.left = `${Math.round(cpState.a * 100)}%`;
     const pctStr = `${Math.round(cpState.a * 100)}%`;
     elCpAlphaVal.textContent = pctStr;
-    if (elCpOpacityInput && document.activeElement !== elCpOpacityInput) {
-      elCpOpacityInput.value = pctStr;
-    }
     if (elCpHexInput && document.activeElement !== elCpHexInput) {
       elCpHexInput.value = formatCpDisplayColor(cpState.h, cpState.s, cpState.v, cpState.a, cpState.format);
     }
@@ -13932,7 +15019,7 @@
     cpDragOffX = e.clientX - r.left;
     cpDragOffY = e.clientY - r.top;
     elCpPop.classList.add("is-dragging");
-    elCpHeader.setPointerCapture(e.pointerId);
+    try { elCpHeader.setPointerCapture(e.pointerId); } catch (_) {}
   });
   elCpHeader.addEventListener("pointermove", (e) => {
     if (!cpDragging) return;
@@ -13943,10 +15030,12 @@
     elCpPop.style.left = `${Math.round(left)}px`;
     elCpPop.style.top = `${Math.round(top)}px`;
   });
-  elCpHeader.addEventListener("pointerup", () => {
+  const stopCpHeaderDrag = () => {
     cpDragging = false;
     elCpPop.classList.remove("is-dragging");
-  });
+  };
+  elCpHeader.addEventListener("pointerup", stopCpHeaderDrag);
+  elCpHeader.addEventListener("pointercancel", stopCpHeaderDrag);
   elCpClose.addEventListener("click", closeColorPicker);
 
   elCpModeSolid.addEventListener("click", () => {
@@ -13991,6 +15080,7 @@
           ["HEX", "HEX"],
           ["RGB", "RGB"],
           ["HSL", "HSL"],
+          ["OKLCH", "OKLCH"],
         ],
         onSelect: (nextFmt) => {
           cpState.format = nextFmt || "HEX";
@@ -13998,19 +15088,11 @@
           const lbl = $("nd-cp-fmt-label");
           if (lbl) lbl.textContent = cpState.format;
           drawCpCanvases();
+          if (cpState.format === "OKLCH" && cpState.mode === "solid") {
+            emitCpColor();
+          }
         },
       });
-    });
-  }
-  if (elCpOpacityInput) {
-    elCpOpacityInput.addEventListener("change", () => {
-      const n = parseFloat(String(elCpOpacityInput.value || "").replace("%", ""));
-      if (!isNaN(n)) {
-        cpState.a = Math.max(0, Math.min(1, Math.round(n) / 100));
-        syncActiveStopFromHsva();
-        drawCpCanvases();
-        emitCpColor();
-      }
     });
   }
   if (elCpEyedropper) {
@@ -14143,8 +15225,42 @@
     elCpPresets.appendChild(sw);
   });
 
+  if (elCpOklchPalette) {
+    CP_OKLCH_PRESETS.forEach((oklchStr) => {
+      const parsed = FC && typeof FC.parseColorRgba === "function" ? FC.parseColorRgba(oklchStr) : null;
+      const bgStyle = parsed ? `background-color:rgb(${parsed.r}, ${parsed.g}, ${parsed.b});background:${oklchStr}` : `background:${oklchStr}`;
+      const sw = h("button", {
+        type: "button",
+        class: "nd-cp-swatch nd-cp-oklch-swatch",
+        style: bgStyle,
+        "data-oklch": oklchStr,
+        "data-tip": oklchStr,
+        "aria-label": oklchStr,
+      });
+      sw.addEventListener("click", () => {
+        const hsva = parseColorToHsva(oklchStr);
+        cpState.h = hsva.h; cpState.s = hsva.s; cpState.v = hsva.v; cpState.a = hsva.a;
+        cpState.format = "OKLCH";
+        if (elCpFmtSelect) elCpFmtSelect.setAttribute("data-value", "OKLCH");
+        const lbl = $("nd-cp-fmt-label");
+        if (lbl) lbl.textContent = "OKLCH";
+        syncActiveStopFromHsva();
+        drawCpCanvases();
+        if (elCpHexInput) elCpHexInput.value = oklchStr;
+        if (cpState.mode === "solid" && cpState.onPick) {
+          cpState.onPick(oklchStr);
+        } else {
+          emitCpColor();
+        }
+        playSound("modeSwitch");
+      });
+      elCpOklchPalette.appendChild(sw);
+    });
+  }
+
   const handleSvDrag = (e) => {
     const r = elCpSvWrap.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return;
     cpState.s = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     cpState.v = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height));
     syncActiveStopFromHsva();
@@ -14152,33 +15268,38 @@
     emitCpColor();
   };
   let svDrag = false;
-  elCpSvWrap.addEventListener("pointerdown", (e) => { svDrag = true; elCpSvWrap.setPointerCapture(e.pointerId); handleSvDrag(e); });
+  elCpSvWrap.addEventListener("pointerdown", (e) => { svDrag = true; try { elCpSvWrap.setPointerCapture(e.pointerId); } catch (_) {} handleSvDrag(e); });
   elCpSvWrap.addEventListener("pointermove", (e) => { if (svDrag) handleSvDrag(e); });
   elCpSvWrap.addEventListener("pointerup", () => { svDrag = false; });
+  elCpSvWrap.addEventListener("pointercancel", () => { svDrag = false; });
 
   const handleHueDrag = (e) => {
     const r = elCpHueWrap.getBoundingClientRect();
+    if (!r || r.width <= 0) return;
     cpState.h = Math.max(0, Math.min(359.9, ((e.clientX - r.left) / r.width) * 360));
     syncActiveStopFromHsva();
     drawCpCanvases();
     emitCpColor();
   };
   let hueDrag = false;
-  elCpHueWrap.addEventListener("pointerdown", (e) => { hueDrag = true; elCpHueWrap.setPointerCapture(e.pointerId); handleHueDrag(e); });
+  elCpHueWrap.addEventListener("pointerdown", (e) => { hueDrag = true; try { elCpHueWrap.setPointerCapture(e.pointerId); } catch (_) {} handleHueDrag(e); });
   elCpHueWrap.addEventListener("pointermove", (e) => { if (hueDrag) handleHueDrag(e); });
   elCpHueWrap.addEventListener("pointerup", () => { hueDrag = false; });
+  elCpHueWrap.addEventListener("pointercancel", () => { hueDrag = false; });
 
   const handleAlphaDrag = (e) => {
     const r = elCpAlphaWrap.getBoundingClientRect();
+    if (!r || r.width <= 0) return;
     cpState.a = Math.max(0, Math.min(1, Math.round(((e.clientX - r.left) / r.width) * 100) / 100));
     syncActiveStopFromHsva();
     drawCpCanvases();
     emitCpColor();
   };
   let alphaDrag = false;
-  elCpAlphaWrap.addEventListener("pointerdown", (e) => { alphaDrag = true; elCpAlphaWrap.setPointerCapture(e.pointerId); handleAlphaDrag(e); });
+  elCpAlphaWrap.addEventListener("pointerdown", (e) => { alphaDrag = true; try { elCpAlphaWrap.setPointerCapture(e.pointerId); } catch (_) {} handleAlphaDrag(e); });
   elCpAlphaWrap.addEventListener("pointermove", (e) => { if (alphaDrag) handleAlphaDrag(e); });
   elCpAlphaWrap.addEventListener("pointerup", () => { alphaDrag = false; });
+  elCpAlphaWrap.addEventListener("pointercancel", () => { alphaDrag = false; });
 
   elCpHexInput.addEventListener("change", () => {
     const v = elCpHexInput.value.trim();
@@ -14187,12 +15308,24 @@
       playSound("modeSwitch");
       return;
     }
-    if (/^#[0-9a-f]{3,6}$/i.test(v) || /^(rgba?|hsla?)\(/i.test(v)) {
+    const isModernFn = /^(oklch|oklab|color-mix)\(/i.test(v);
+    if (/^#[0-9a-f]{3,8}$/i.test(v) || /^(rgba?|hsla?)\(/i.test(v) || isModernFn) {
       const hsva = parseColorToHsva(v);
       cpState.h = hsva.h; cpState.s = hsva.s; cpState.v = hsva.v; cpState.a = hsva.a;
+      if (/^oklch\(/i.test(v)) {
+        cpState.format = "OKLCH";
+        if (elCpFmtSelect) elCpFmtSelect.setAttribute("data-value", "OKLCH");
+        const lbl = $("nd-cp-fmt-label");
+        if (lbl) lbl.textContent = "OKLCH";
+      }
       syncActiveStopFromHsva();
       drawCpCanvases();
-      emitCpColor();
+      if (isModernFn && cpState.mode === "solid" && cpState.onPick) {
+        if (elCpHexInput) elCpHexInput.value = v;
+        cpState.onPick(v);
+      } else {
+        emitCpColor();
+      }
     }
   });
 
@@ -14205,7 +15338,8 @@
     const isTrans = !initialVal || initialVal === "transparent" || initialVal === "rgba(0, 0, 0, 0)";
     const isGrad = typeof initialVal === "string" && initialVal.includes("gradient(");
     const isVar = typeof initialVal === "string" && initialVal.trim().startsWith("var(");
-    const disp = isTrans ? "None" : (isGrad ? "Gradient" : (isVar ? initialVal.trim() : (initialVal.startsWith("#") || initialVal.startsWith("rgba(") ? initialVal : rgbToHex(initialVal))));
+    const isModern = typeof initialVal === "string" && /^(oklch|oklab|hsla?|color-mix)\(/i.test(initialVal.trim());
+    const disp = isTrans ? "None" : (isGrad ? "Gradient" : (isVar || isModern ? initialVal.trim() : (initialVal.startsWith("#") || initialVal.startsWith("rgba(") ? initialVal : rgbToHex(initialVal))));
     const dot = h("span", { class: "nd-cp-dot" + (isTrans ? " is-none" : ""), style: isTrans ? "" : `background:${isGrad || isVar ? initialVal : disp}` });
     const txt = compact ? null : h("span", { class: "nd-cp-label" }, disp);
     const btn = h("button", { type: "button", class: "nd-cp-trigger" + (compact ? " compact" : ""), "data-tip": tipLabel }, [dot, txt]);
@@ -14231,7 +15365,7 @@
     layersResizing = true;
     layersStartY = e.clientY;
     layersStartH = elLayersBox.offsetHeight || 148;
-    elLayersResizer.setPointerCapture(e.pointerId);
+    try { elLayersResizer.setPointerCapture(e.pointerId); } catch (_) {}
   });
   elLayersResizer.addEventListener("pointermove", (e) => {
     if (!layersResizing) return;
@@ -14239,19 +15373,20 @@
     elLayersBox.style.height = `${Math.round(nextH)}px`;
   });
   elLayersResizer.addEventListener("pointerup", () => { layersResizing = false; });
+  elLayersResizer.addEventListener("pointercancel", () => { layersResizing = false; });
 
   function closeCtxSub() {
     state.ctxSubOpen = "";
     elCtxSub.classList.remove("open");
   }
 
-  function closeContextualUI(keepTweaks = false) {
+  function closeContextualUI(keepTweaks = true) {
     closeCtxSub();
     elCtxPill.classList.remove("open");
-    if (!keepTweaks && !state.sidebarOpen) {
-      revertUnsavedTweaks();
+    if (!state.sidebarOpen) {
       focusedTargetEl = null;
       elSelectedBox.classList.remove("visible");
+      stopSelectionRectTracker();
     }
   }
 
@@ -14386,11 +15521,169 @@
     if (!el) return;
     const cs = window.getComputedStyle(el);
     const tw = currentTweaks();
-    const isTxt = isTextElement(el);
+    const tag = (el.tagName || "").toLowerCase();
+    const role = (el.getAttribute && (el.getAttribute("role") || "").toLowerCase()) || "";
+    const hasSvg = Boolean(findTargetSvg(el));
+    const isSvgEl = tag === "svg" || Boolean(el.closest && el.closest("svg"));
+    const pillStateInfo = scanElementPseudoStates(el);
+    const isInteractiveTag =
+      tag === "button" ||
+      tag === "input" ||
+      tag === "select" ||
+      tag === "textarea" ||
+      role === "switch" ||
+      role === "checkbox" ||
+      role === "button";
+    const isInteractiveEl =
+      !isSvgEl &&
+      (isInteractiveTag || pillStateInfo.states.length > 0);
+    const isTxt = !isSvgEl && !isInteractiveEl && isTextElement(el);
+
     elCtxPill.replaceChildren();
 
-    if (isTxt) {
-      // Text Contextual Pill: Color, Type/Size, Bold, Italic, Align, Comment, ••• Sidebar
+    const appendStatesDropdown = () => {
+      if (pillStateInfo.states.length === 0) return;
+      const PILL_STATE_LABELS = {
+        default: "Default",
+        hover: "Hover",
+        focus: "Focus",
+        "focus-visible": "Focus Ring",
+        active: "Active",
+        checked: "Checked",
+        disabled: "Disabled",
+      };
+      const curPillState = statePreview.el === el ? statePreview.activeState : "default";
+      const isNonDefaultState = curPillState !== "default";
+      const btnStates = h("button", {
+        type: "button",
+        id: "nd-pill-states-btn",
+        class: "nd-ctx-btn nd-select-trigger nd-pill-states-btn" + (isNonDefaultState ? " active is-state-active" : ""),
+        "aria-haspopup": "listbox",
+        "aria-expanded": "false",
+        "data-tip": "Preview CSS State",
+      }, [
+        h("span", null, isNonDefaultState ? (PILL_STATE_LABELS[curPillState] || curPillState) : "States"),
+        iconEl("chevronDown"),
+      ]);
+      btnStates.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeCtxSub();
+        closeColorPicker();
+        const latestInfo = scanElementPseudoStates(el);
+        const curSt = statePreview.el === el ? statePreview.activeState : "default";
+        const opts = ["default", ...latestInfo.states].map((st) => ({
+          value: st,
+          label: PILL_STATE_LABELS[st] || st,
+        }));
+        openSelectMenu({
+          trigger: btnStates,
+          value: curSt,
+          options: opts,
+          onSelect: (chosen) => {
+            applyElementStatePreview(el, chosen, latestInfo.declarations);
+            renderContextualPill(el);
+            if (state.sidebarOpen && state.sidebarTab === "props") renderSidebarProperties();
+          },
+        });
+      });
+      elCtxPill.appendChild(btnStates);
+    };
+
+    const appendCopyStandalone = () => {
+      const btnCopyStandalone = h("button", {
+        type: "button",
+        id: "nd-pill-copy-standalone",
+        class: "nd-ctx-btn",
+        "data-tip": "Copy Component (HTML + CSS + States)",
+      }, [iconEl("codeXml")]);
+      btnCopyStandalone.addEventListener("click", async () => {
+        await ensureCrossOriginSheetsCached();
+        const res = extractStandaloneComponent(el);
+        if (!res.code) return;
+        await copyTextOnly(res.code);
+        playSound("copy");
+        const extras = [];
+        if (res.stateCount > 0) extras.push(`${res.stateCount} state${res.stateCount === 1 ? "" : "s"}`);
+        if (res.keyframeCount > 0) extras.push(`${res.keyframeCount} keyframe${res.keyframeCount === 1 ? "" : "s"}`);
+        if (res.hasToggleScript) extras.push("interactive toggle");
+        if (res.capped) extras.push("capped at 500 nodes");
+        const toastText = extras.length
+          ? `Copied standalone HTML + CSS (${extras.join(", ")})`
+          : "Copied standalone HTML + CSS";
+        showToast(toastText);
+        btnCopyStandalone.replaceChildren(iconEl("check"));
+        setTimeout(() => { btnCopyStandalone.replaceChildren(iconEl("codeXml")); }, 1100);
+      });
+      elCtxPill.appendChild(btnCopyStandalone);
+    };
+
+    const appendCopySvg = () => {
+      if (!hasSvg) return;
+      const btnCopySvg = h("button", { type: "button", id: "nd-ctx-copy-svg", class: "nd-ctx-btn", "data-tip": "Copy SVG" }, [iconEl("vectorSvg")]);
+      btnCopySvg.addEventListener("click", async () => {
+        const svgStr = extractCleanSvg(el);
+        if (!svgStr) return;
+        await copyTextOnly(svgStr);
+        playSound("copy");
+        showToast("Copied clean SVG");
+        btnCopySvg.replaceChildren(iconEl("check"));
+        setTimeout(() => { btnCopySvg.replaceChildren(iconEl("vectorSvg")); }, 1100);
+      });
+      elCtxPill.appendChild(btnCopySvg);
+    };
+
+    const appendFlexArrowsIfChild = () => {
+      const flexCtx = getLayoutContext(el);
+      if ((flexCtx.kind === "flex-child" || flexCtx.kind === "both") && flexCtx.reasons.length === 0) {
+        elCtxPill.appendChild(h("span", { class: "nd-sep" }));
+        const btnEarlier = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Move Earlier ([)" }, [iconEl("moveLeft")]);
+        btnEarlier.addEventListener("click", () => moveFlexChildByDelta(el, -1));
+        const btnLater = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Move Later (])" }, [iconEl("moveRight")]);
+        btnLater.addEventListener("click", () => moveFlexChildByDelta(el, 1));
+        const btnDup = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Duplicate (⇧D)" }, [iconEl("duplicate")]);
+        btnDup.addEventListener("click", () => duplicateElement(el, 1));
+        elCtxPill.append(btnEarlier, btnLater, btnDup);
+      }
+    };
+
+    if (isSvgEl) {
+      // SVG / Icon Pill: Color/Fill, Copy SVG, Comment, •••
+      elCtxPill.appendChild(
+        createColorTrigger(tw.color || cs.color, true, "Icon Color", (c) => setTweakProp("color", c))
+      );
+      appendFlexArrowsIfChild();
+      elCtxPill.appendChild(h("span", { class: "nd-sep" }));
+      appendCopySvg();
+    } else if (isInteractiveEl) {
+      // Interactive Pill: Fill/Color, Radius, States dropdown, Copy Component, Comment, •••
+      elCtxPill.appendChild(
+        createColorTrigger(
+          tw.background || tw["background-color"] || cs.backgroundColor,
+          true,
+          "Fill Color",
+          (c) => {
+            if (c.includes("gradient(")) {
+              setTweakProp("background-color", "", true);
+              setTweakProp("background", c, true);
+            } else {
+              setTweakProp("background", "", true);
+              setTweakProp("background-color", c, true);
+            }
+          },
+          true
+        )
+      );
+      const btnRad = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Corner Radius" }, [iconEl("radiusIcon")]);
+      btnRad.addEventListener("click", () => openCtxSub("radius", btnRad));
+      elCtxPill.appendChild(btnRad);
+
+      appendFlexArrowsIfChild();
+      elCtxPill.appendChild(h("span", { class: "nd-sep" }));
+      appendStatesDropdown();
+      appendCopyStandalone();
+      appendCopySvg();
+    } else if (isTxt) {
+      // Text Contextual Pill: Color, Font Size, Weight, Italic, Text Align, Comment, •••
       elCtxPill.appendChild(createColorTrigger(tw.color || cs.color, true, "Text Color", (c) => setTweakProp("color", c)));
 
       const btnType = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Font & Size" }, [
@@ -14429,9 +15722,28 @@
         renderContextualPill(el);
       });
       elCtxPill.appendChild(btnAlign);
+
+      appendFlexArrowsIfChild();
+      elCtxPill.appendChild(h("span", { class: "nd-sep" }));
     } else {
-      // Box / Container Contextual Pill: Fill, Border, Radius, Spacing (H/V), Comment, ••• Sidebar
-      elCtxPill.appendChild(createColorTrigger(tw.background || tw["background-color"] || cs.backgroundColor, true, "Fill Color", (c) => { if (c.includes("gradient(")) { setTweakProp("background-color", "", true); setTweakProp("background", c, true); } else { setTweakProp("background", "", true); setTweakProp("background-color", c, true); } }, true));
+      // Box / Container Contextual Pill: Fill, Border, Radius, Spacing, Copy Component, Comment, •••
+      elCtxPill.appendChild(
+        createColorTrigger(
+          tw.background || tw["background-color"] || cs.backgroundColor,
+          true,
+          "Fill Color",
+          (c) => {
+            if (c.includes("gradient(")) {
+              setTweakProp("background-color", "", true);
+              setTweakProp("background", c, true);
+            } else {
+              setTweakProp("background", "", true);
+              setTweakProp("background-color", c, true);
+            }
+          },
+          true
+        )
+      );
 
       const btnBorder = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Border" }, [iconEl("borderIcon")]);
       btnBorder.addEventListener("click", () => openCtxSub("border", btnBorder));
@@ -14444,103 +15756,11 @@
       const btnSpace = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Padding & Margin" }, [iconEl("spacingIcon")]);
       btnSpace.addEventListener("click", () => openCtxSub("spacing", btnSpace));
       elCtxPill.appendChild(btnSpace);
-    }
 
-    const flexCtx = getLayoutContext(el);
-    if ((flexCtx.kind === "flex-child" || flexCtx.kind === "both") && flexCtx.reasons.length === 0) {
+      appendFlexArrowsIfChild();
       elCtxPill.appendChild(h("span", { class: "nd-sep" }));
-      const btnEarlier = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Move Earlier ([)" }, [iconEl("moveLeft")]);
-      btnEarlier.addEventListener("click", () => moveFlexChildByDelta(el, -1));
-      const btnLater = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Move Later (])" }, [iconEl("moveRight")]);
-      btnLater.addEventListener("click", () => moveFlexChildByDelta(el, 1));
-      const btnDup = h("button", { type: "button", class: "nd-ctx-btn", "data-tip": "Duplicate (⇧D)" }, [iconEl("duplicate")]);
-      btnDup.addEventListener("click", () => duplicateElement(el, 1));
-      elCtxPill.append(btnEarlier, btnLater, btnDup);
-    }
-
-    elCtxPill.appendChild(h("span", { class: "nd-sep" }));
-
-    const pillStateInfo = scanElementPseudoStates(el);
-    if (pillStateInfo.states.length > 0) {
-      const PILL_STATE_LABELS = {
-        default: "Default",
-        hover: "Hover",
-        focus: "Focus",
-        "focus-visible": "Focus Ring",
-        active: "Active",
-        checked: "Checked",
-        disabled: "Disabled",
-      };
-      const curPillState = statePreview.el === el ? statePreview.activeState : "default";
-      const isNonDefaultState = curPillState !== "default";
-      const btnStates = h("button", {
-        type: "button",
-        id: "nd-pill-states-btn",
-        class: "nd-ctx-btn nd-select-trigger nd-pill-states-btn" + (isNonDefaultState ? " active is-state-active" : ""),
-        "aria-haspopup": "listbox",
-        "aria-expanded": "false",
-        "data-tip": "Preview CSS State",
-      }, [
-        h("span", null, isNonDefaultState ? (PILL_STATE_LABELS[curPillState] || curPillState) : "State"),
-        iconEl("chevronDown"),
-      ]);
-      btnStates.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        closeCtxSub();
-        closeColorPicker();
-        const latestInfo = scanElementPseudoStates(el);
-        const curSt = statePreview.el === el ? statePreview.activeState : "default";
-        const opts = ["default", ...latestInfo.states].map((st) => ({
-          value: st,
-          label: PILL_STATE_LABELS[st] || st,
-        }));
-        openSelectMenu({
-          trigger: btnStates,
-          value: curSt,
-          options: opts,
-          onSelect: (chosen) => {
-            applyElementStatePreview(el, chosen, latestInfo.declarations);
-            renderContextualPill(el);
-            if (state.sidebarOpen && state.sidebarTab === "props") renderSidebarProperties();
-          },
-        });
-      });
-      elCtxPill.appendChild(btnStates);
-    }
-
-    const btnCopyStandalone = h("button", { type: "button", id: "nd-pill-copy-standalone", class: "nd-ctx-btn", "data-tip": "Copy HTML+CSS" }, [iconEl("codeXml")]);
-    btnCopyStandalone.addEventListener("click", async () => {
-      await ensureCrossOriginSheetsCached();
-      const res = extractStandaloneComponent(el);
-      if (!res.code) return;
-      await copyTextOnly(res.code);
-      playSound("copy");
-      const extras = [];
-      if (res.stateCount > 0) extras.push(`${res.stateCount} state${res.stateCount === 1 ? "" : "s"}`);
-      if (res.keyframeCount > 0) extras.push(`${res.keyframeCount} keyframe${res.keyframeCount === 1 ? "" : "s"}`);
-      if (res.hasToggleScript) extras.push("interactive toggle");
-      if (res.capped) extras.push("capped at 500 nodes");
-      const toastText = extras.length
-        ? `Copied standalone HTML + CSS (${extras.join(", ")})`
-        : "Copied standalone HTML + CSS";
-      showToast(toastText);
-      btnCopyStandalone.replaceChildren(iconEl("check"));
-      setTimeout(() => { btnCopyStandalone.replaceChildren(iconEl("codeXml")); }, 1100);
-    });
-    elCtxPill.appendChild(btnCopyStandalone);
-
-    if (findTargetSvg(el)) {
-      const btnCopySvg = h("button", { type: "button", id: "nd-ctx-copy-svg", class: "nd-ctx-btn", "data-tip": "Copy SVG" }, [iconEl("vectorSvg")]);
-      btnCopySvg.addEventListener("click", async () => {
-        const svgStr = extractCleanSvg(el);
-        if (!svgStr) return;
-        await copyTextOnly(svgStr);
-        playSound("copy");
-        showToast("Copied clean SVG");
-        btnCopySvg.replaceChildren(iconEl("check"));
-        setTimeout(() => { btnCopySvg.replaceChildren(iconEl("vectorSvg")); }, 1100);
-      });
-      elCtxPill.appendChild(btnCopySvg);
+      appendCopyStandalone();
+      appendCopySvg();
     }
 
     const btnComment = h("button", { type: "button", class: "nd-ctx-btn" + (elPopover.classList.contains("open") ? " active" : ""), "data-tip": "Comment" }, [iconEl("messageSquare")]);
@@ -14600,7 +15820,7 @@
       const txt = isTextElement(node);
       const preview = (node.innerText || "").replace(/\s+/g, " ").trim().slice(0, 22);
       const label = preview ? `${getShortLabel(node)} “${preview}”` : getShortLabel(node);
-      const isHidden = node.style.visibility === "hidden";
+      const isHidden = hiddenPreviewEls.has(node);
 
       const chev = hasKids
         ? h("button", { type: "button", class: "nd-layer-chev" + (isExpanded ? " expanded" : ""), "data-tip": isExpanded ? "Collapse" : "Expand" }, [
@@ -14617,17 +15837,16 @@
         });
       }
 
-      const eyeBtn = h("button", { type: "button", class: "nd-layer-eye", "data-tip": isHidden ? "Show" : "Hide" }, [
+      const eyeBtn = h("button", {
+        type: "button",
+        class: "nd-layer-eye" + (isHidden ? " is-hidden" : ""),
+        "data-tip": isHidden ? "Show element" : "Hide element (display: none)",
+      }, [
         iconEl(isHidden ? "eyeOff" : "eye"),
       ]);
       eyeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        playSound("modeSwitch");
-        recordPropOriginal(node, "visibility");
-        tweakedElementsSet.add(node);
-        node.style.visibility = node.style.visibility === "hidden" ? "" : "hidden";
-        renderLayersTree(el);
-        renderDockState();
+        toggleHideElementPreview(node);
       });
 
       const guides = [];
@@ -15003,7 +16222,7 @@
       const btnMovePrev = h("button", { type: "button", class: "nd-sb-mini-btn", "data-tip": "Move Earlier ([)" }, [iconEl("moveLeft")]);
       const btnMoveNext = h("button", { type: "button", class: "nd-sb-mini-btn", "data-tip": "Move Later (])" }, [iconEl("moveRight")]);
       const btnDup = h("button", { type: "button", class: "nd-sb-mini-btn", "data-tip": "Duplicate (⇧D)" }, [iconEl("duplicate")]);
-      const btnHide = h("button", { type: "button", class: "nd-sb-mini-btn" + (isHiddenPreview ? " is-active" : ""), "data-tip": isHiddenPreview ? "Unhide Element" : "Hide Element" }, [iconEl(isHiddenPreview ? "eye" : "eyeOff")]);
+      const btnHide = h("button", { type: "button", class: "nd-sb-mini-btn" + (isHiddenPreview ? " is-active" : ""), "data-tip": isHiddenPreview ? "Show element" : "Hide element (display: none)" }, [iconEl(isHiddenPreview ? "eyeOff" : "eye")]);
       btnMovePrev.addEventListener("click", () => moveFlexChildByDelta(el, -1));
       btnMoveNext.addEventListener("click", () => moveFlexChildByDelta(el, 1));
       btnDup.addEventListener("click", () => duplicateElement(el, 1));
@@ -15049,7 +16268,60 @@
       const lhVal = parseFloat(tw["line-height"]) || (cs.lineHeight && cs.fontSize ? parseFloat(cs.lineHeight) / parseFloat(cs.fontSize) : 1.4) || 1.4;
       const lsVal = parseFloat(tw["letter-spacing"] || cs.letterSpacing) || 0;
 
-      const colPicker = createColorTrigger(tw.color || cs.color, false, "Text Color", (c) => setTweakProp("color", c));
+      const getColorTokenMatch = (rawVal, explicitVal) => {
+        const exp = String(explicitVal || "").trim();
+        if (exp.startsWith("var(") || exp.includes("gradient(")) return null;
+        if (!FC || typeof FC.findClosestColorToken !== "function") return null;
+        return FC.findClosestColorToken(rawVal, siteTokens.colors);
+      };
+      const formatColorTip = (baseLabel, match) => (match ? `${baseLabel} · Matches ${match.name}` : baseLabel);
+
+      const textTokenMatch = getColorTokenMatch(tw.color || cs.color, tw.color);
+      let contrastBadge = null;
+      const syncContrastBadge = (fgColor) => {
+        const effBg = getEffectiveBackgroundColor(el);
+        const contrast = FC && typeof FC.contrastRatio === "function" ? FC.contrastRatio(fgColor, effBg) : null;
+        if (!contrast) {
+          if (contrastBadge && contrastBadge.parentNode) contrastBadge.remove();
+          contrastBadge = null;
+          return;
+        }
+        const levelCls = "is-" + contrast.level.toLowerCase();
+        const tip = `WCAG Contrast ${contrast.label} (${fgColor} on ${effBg})`;
+        if (!contrastBadge) {
+          contrastBadge = h("span", {
+            class: "nd-contrast-badge " + levelCls,
+            "data-contrast-level": contrast.level,
+            "data-tip": tip,
+          }, contrast.label);
+          colPicker.appendChild(contrastBadge);
+        } else {
+          contrastBadge.className = "nd-contrast-badge " + levelCls;
+          contrastBadge.setAttribute("data-contrast-level", contrast.level);
+          contrastBadge.setAttribute("data-tip", tip);
+          contrastBadge.textContent = contrast.label;
+        }
+      };
+
+      const colPicker = createColorTrigger(
+        tw.color || cs.color,
+        false,
+        formatColorTip("Text Color", textTokenMatch),
+        (c) => {
+          setTweakProp("color", c);
+          const liveCs = window.getComputedStyle(el);
+          const liveFg = (liveCs && liveCs.color) || c;
+          syncContrastBadge(liveFg);
+          const liveMatch = getColorTokenMatch(c, c);
+          colPicker.setAttribute("data-tip", formatColorTip("Text Color", liveMatch));
+          if (liveMatch) colPicker.setAttribute("data-token-match", liveMatch.name);
+          else colPicker.removeAttribute("data-token-match");
+        }
+      );
+      colPicker.id = "nd-sb-color-btn";
+      colPicker.classList.add("dk-color-btn");
+      if (textTokenMatch) colPicker.setAttribute("data-token-match", textTokenMatch.name);
+      syncContrastBadge(cs.color || tw.color);
 
       const curAlign = tw["text-align"] || cs.textAlign || "left";
       const alignSeg = h("div", { class: "dk-seg-group" }, [["left", "alignLeft"], ["center", "alignCenter"], ["right", "alignRight"], ["justify", "alignJustify"]].map(([a, ic]) => {
@@ -15066,39 +16338,6 @@
         h("div", { class: "dk-prop-row" }, [propLabel("Line Height", "line-height"), createStepper({ value: lhVal, unit: "", step: 0.05, min: 0.8, max: 3, onChange: (v) => setTweakProp("line-height", v, true) })]),
         h("div", { class: "dk-prop-row" }, [propLabel("Tracking", "letter-spacing"), createStepper({ value: lsVal, unit: "px", step: 0.5, min: -10, max: 20, onChange: (v) => setTweakProp("letter-spacing", v, true) })]),
         h("div", { class: "dk-prop-row" }, [propLabel("Color", "color"), colPicker]),
-        (() => {
-          const items = [];
-          const effBg = getEffectiveBackgroundColor(el);
-          const contrast = FC && typeof FC.contrastRatio === "function" ? FC.contrastRatio(cs.color || tw.color, effBg) : null;
-          if (contrast) {
-            items.push(
-              h("span", {
-                class: "nd-contrast-badge is-" + contrast.level.toLowerCase(),
-                "data-contrast-level": contrast.level,
-                "data-tip": `WCAG Contrast vs ${effBg}`,
-              }, contrast.label)
-            );
-          }
-          if (!(tw.color && tw.color.startsWith("var(")) && FC && typeof FC.findClosestColorToken === "function") {
-            const match = FC.findClosestColorToken(tw.color || cs.color, siteTokens.colors);
-            if (match) {
-              const pill = h("button", {
-                type: "button",
-                class: "nd-token-match-pill",
-                "data-token-prop": "color",
-                "data-token-name": match.name,
-                "data-tip": `Apply var(${match.name})`,
-              }, `≈ ${match.name}`);
-              pill.addEventListener("click", () => {
-                playSound("modeSwitch");
-                setTweakProp("color", `var(${match.name})`, true);
-                renderSidebarProperties();
-              });
-              items.push(pill);
-            }
-          }
-          return items.length ? h("div", { class: "nd-inline-meta-row" }, items) : null;
-        })(),
         h("div", { class: "dk-prop-row" }, [propLabel("Align", "text-align"), alignSeg]),
       ]);
     };
@@ -15251,10 +16490,26 @@
       renderSidebarProperties();
     });
 
-    const borderColPicker = createColorTrigger(curBc, false, "Border Color", (c) => {
+    const getAppearTokenMatch = (rawVal, explicitVal) => {
+      const exp = String(explicitVal || "").trim();
+      if (exp.startsWith("var(") || exp.includes("gradient(")) return null;
+      if (!FC || typeof FC.findClosestColorToken !== "function") return null;
+      return FC.findClosestColorToken(rawVal, siteTokens.colors);
+    };
+    const formatAppearColorTip = (baseLabel, match) => (match ? `${baseLabel} · Matches ${match.name}` : baseLabel);
+
+    const borderTokenMatch = getAppearTokenMatch(curBc, tw["border-color"]);
+    const borderColPicker = createColorTrigger(curBc, false, formatAppearColorTip("Border Color", borderTokenMatch), (c) => {
       if ((tw["border-style"] || cs.borderTopStyle) === "none") setTweakProp("border-style", "solid", true);
       setTweakProp("border-color", c, true);
+      const liveMatch = getAppearTokenMatch(c, c);
+      borderColPicker.setAttribute("data-tip", formatAppearColorTip("Border Color", liveMatch));
+      if (liveMatch) borderColPicker.setAttribute("data-token-match", liveMatch.name);
+      else borderColPicker.removeAttribute("data-token-match");
     }, false);
+    borderColPicker.id = "nd-sb-border-btn";
+    borderColPicker.classList.add("dk-color-btn");
+    if (borderTokenMatch) borderColPicker.setAttribute("data-token-match", borderTokenMatch.name);
 
     const borderStyleSel = createCustomSelect({
       value: ["solid", "dashed", "dotted", "none"].includes(curBs) ? curBs : "solid",
@@ -15288,7 +16543,24 @@
         ])
       : null;
 
-    const bgPicker = createColorTrigger(tw.background || tw["background-color"] || cs.backgroundColor, false, "Fill Color", (c) => { if (c.includes("gradient(")) { setTweakProp("background-color", "", true); setTweakProp("background", c, true); } else { setTweakProp("background", "", true); setTweakProp("background-color", c, true); } }, true);
+    const rawFillColor = tw["background-color"] || cs.backgroundColor;
+    const fillTokenMatch = getAppearTokenMatch(rawFillColor, tw.background || tw["background-color"]);
+    const bgPicker = createColorTrigger(tw.background || tw["background-color"] || cs.backgroundColor, false, formatAppearColorTip("Fill Color", fillTokenMatch), (c) => {
+      if (c.includes("gradient(")) {
+        setTweakProp("background-color", "", true);
+        setTweakProp("background", c, true);
+      } else {
+        setTweakProp("background", "", true);
+        setTweakProp("background-color", c, true);
+      }
+      const liveMatch = getAppearTokenMatch(c, c);
+      bgPicker.setAttribute("data-tip", formatAppearColorTip("Fill Color", liveMatch));
+      if (liveMatch) bgPicker.setAttribute("data-token-match", liveMatch.name);
+      else bgPicker.removeAttribute("data-token-match");
+    }, true);
+    bgPicker.id = "nd-sb-bg-btn";
+    bgPicker.classList.add("dk-color-btn");
+    if (fillTokenMatch) bgPicker.setAttribute("data-token-match", fillTokenMatch.name);
 
     const ELEV_PRESETS = [
       { label: "None", val: "none" },
@@ -15326,27 +16598,6 @@
       h("div", { class: "dk-prop-row" }, [propLabel("Border", ["border-width", "border-style", "border-color"]), borderSummaryBtn]),
       borderExpandedPanel,
       h("div", { class: "dk-prop-row" }, [propLabel("Fill", ["background", "background-color"]), bgPicker]),
-      (() => {
-        const hasVarBg = (tw["background-color"] && tw["background-color"].startsWith("var(")) || (tw.background && (tw.background.startsWith("var(") || tw.background.includes("gradient(")));
-        if (hasVarBg || !FC || typeof FC.findClosestColorToken !== "function") return null;
-        const rawFill = tw["background-color"] || cs.backgroundColor;
-        const match = FC.findClosestColorToken(rawFill, siteTokens.colors);
-        if (!match) return null;
-        const pill = h("button", {
-          type: "button",
-          class: "nd-token-match-pill",
-          "data-token-prop": "background-color",
-          "data-token-name": match.name,
-          "data-tip": `Apply var(${match.name})`,
-        }, `≈ ${match.name}`);
-        pill.addEventListener("click", () => {
-          playSound("modeSwitch");
-          setTweakProp("background", "", true);
-          setTweakProp("background-color", `var(${match.name})`, true);
-          renderSidebarProperties();
-        });
-        return h("div", { class: "nd-inline-meta-row" }, [pill]);
-      })(),
       h("div", { class: "dk-prop-row" }, [propLabel("Elevation", "box-shadow"), elevSeg]),
       createDialKitOpacitySlider(opPct, (v) => setTweakProp("opacity", v)),
       h("div", { class: "nd-field", style: "margin-top:4px" }, [
@@ -15629,8 +16880,8 @@
           type: "button",
           id: "nd-copy-svg-btn",
           class: "nd-code-icon-btn",
-          "aria-label": "Copy clean SVG",
-          "data-tip": "Copy clean SVG",
+          "aria-label": "Copy SVG",
+          "data-tip": "Copy SVG",
         },
         [iconEl("vectorSvg")]
       );
@@ -15653,35 +16904,35 @@
         type: "button",
         id: "nd-code-copy-tab-btn",
         class: "nd-vscode-copy nd-code-btn-secondary",
-        "data-tip": "Copy active file",
+        "data-tip": "Copy active file tab",
       },
-      [iconEl("copy"), h("span", null, "Copy")]
+      [iconEl("copy"), h("span", null, "Copy File")]
     );
     copyTabBtn.addEventListener("click", async () => {
       await copyTextOnly(activeText);
       playSound("copy");
       showToast(`Copied ${activeFileName}`);
       copyTabBtn.replaceChildren(iconEl("check"), h("span", null, "Copied"));
-      setTimeout(() => { copyTabBtn.replaceChildren(iconEl("copy"), h("span", null, "Copy")); }, 1200);
+      setTimeout(() => { copyTabBtn.replaceChildren(iconEl("copy"), h("span", null, "Copy File")); }, 1200);
     });
 
-    // Primary action: Copy All standalone bundle
+    // Primary action: Copy full standalone component
     const copyAllBtn = h(
       "button",
       {
         type: "button",
         id: "nd-code-copy-all-btn",
         class: "nd-code-btn-primary",
-        "data-tip": "Copy complete standalone bundle",
+        "data-tip": "Copy full standalone component",
       },
-      [iconEl("layers"), h("span", null, "Copy All")]
+      [iconEl("layers"), h("span", null, "Copy Component")]
     );
     copyAllBtn.addEventListener("click", async () => {
       await copyTextOnly(bundle.combined || activeText);
       playSound("copy");
-      showToast("Copied standalone bundle");
+      showToast("Copied standalone component");
       copyAllBtn.replaceChildren(iconEl("check"), h("span", null, "Copied"));
-      setTimeout(() => { copyAllBtn.replaceChildren(iconEl("layers"), h("span", null, "Copy All")); }, 1200);
+      setTimeout(() => { copyAllBtn.replaceChildren(iconEl("layers"), h("span", null, "Copy Component")); }, 1200);
     });
 
     toolbarActions.push(copyTabBtn, copyAllBtn);
@@ -15756,7 +17007,7 @@
   let sbResizing = false;
   elSbResize.addEventListener("pointerdown", (e) => {
     sbResizing = true;
-    elSbResize.setPointerCapture(e.pointerId);
+    try { elSbResize.setPointerCapture(e.pointerId); } catch (_) {}
   });
   elSbResize.addEventListener("pointermove", (e) => {
     if (!sbResizing) return;
@@ -15766,6 +17017,7 @@
     elSidebar.style.width = `${state.sidebarWidth}px`;
   });
   elSbResize.addEventListener("pointerup", () => { sbResizing = false; });
+  elSbResize.addEventListener("pointercancel", () => { sbResizing = false; });
 
   elSbTabProps.addEventListener("click", () => { state.sidebarTab = "props"; renderSidebar(); });
   elSbTabCode.addEventListener("click", () => { state.sidebarTab = "code"; renderSidebar(); });
@@ -15809,8 +17061,6 @@
       };
     }
     savePopover({ fromSidebarPin: true });
-    state.sidebarOpen = false;
-    elCtxPill.classList.remove("open");
     renderSidebar();
   });
 
@@ -15832,7 +17082,7 @@
     state.pendingIntent = existingAnn ? (existingAnn.intent || "") : "";
     elPopTextarea.value = existingAnn ? (existingAnn.comment || "") : "";
     syncIntentChips();
-    startTweakSession(el, existingAnn ? existingAnn.tweaks : null);
+    startTweakSession(el, existingAnn && existingAnn.tweaks ? existingAnn.tweaks : (liveTweaksMap.get(el) || null));
     hideHover();
 
     if (openCommentDirectly) {
@@ -15847,7 +17097,148 @@
     startSelectionRectTracker(el);
   }
 
+  function syncOutputDetailSeg() {
+    if (!elOutputDetailSeg) return;
+    const cur = normalizeOutputDetail(state.outputDetail);
+    elOutputDetailSeg.querySelectorAll("[data-detail]").forEach((btn) => {
+      const active = btn.dataset.detail === cur;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  if (elOutputDetailSeg) {
+    elOutputDetailSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-detail]");
+      if (!btn) return;
+      const next = normalizeOutputDetail(btn.dataset.detail);
+      if (state.outputDetail === next) return;
+      state.outputDetail = next;
+      playSound("modeSwitch");
+      syncOutputDetailSeg();
+      saveSession();
+      showToast(`Output detail: ${next.charAt(0).toUpperCase() + next.slice(1)}`);
+    });
+    syncOutputDetailSeg();
+  }
+
+  function renderMultiSelectBoxes() {
+    if (!elMultiLayer) return;
+    state.multiSelectEls = (state.multiSelectEls || []).filter((el) => el && document.contains(el) && !isOwnElement(el));
+    elMultiLayer.replaceChildren();
+    state.multiSelectEls.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      const box = document.createElement("div");
+      box.className = "nd-multi-box";
+      box.style.left = `${Math.round(r.left)}px`;
+      box.style.top = `${Math.round(r.top)}px`;
+      box.style.width = `${Math.round(r.width)}px`;
+      box.style.height = `${Math.round(r.height)}px`;
+      elMultiLayer.appendChild(box);
+    });
+  }
+
+  function clearMultiSelect() {
+    state.multiSelectEls = [];
+    renderMultiSelectBoxes();
+  }
+
+  function toggleMultiSelectElement(el) {
+    if (!el || isOwnElement(el) || el === document.documentElement || el === document.body) return;
+    const list = state.multiSelectEls || (state.multiSelectEls = []);
+    const idx = list.indexOf(el);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    } else {
+      list.push(el);
+    }
+    renderMultiSelectBoxes();
+    focusedTargetEl = list.length ? list[list.length - 1] : null;
+    if (list.length >= 2) {
+      showToast(`${list.length} elements selected — press C or click Comment to annotate together`);
+    } else if (list.length === 1) {
+      showToast("1 element selected — Cmd/Ctrl+Click more to group");
+    } else {
+      showToast("Multi-selection cleared");
+    }
+  }
+
+  function openPopoverForMultiSelect() {
+    state.multiSelectEls = (state.multiSelectEls || []).filter((el) => el && document.contains(el) && !isOwnElement(el));
+    if (state.multiSelectEls.length < 2) return;
+    const anchorEl = state.multiSelectEls[0];
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const multiTargets = state.multiSelectEls.map((el) => {
+      const sum = getElementSummary(el);
+      const srcLoc = sum.sourceLocation || (sum.component && (sum.component.sourceLocation || sum.component.source)) || "";
+      const compStr = sum.component && sum.component.chain && sum.component.chain.length
+        ? `${sum.component.framework}: ${sum.component.chain.join(" > ")}`
+        : "";
+      return {
+        humanLabel: sum.humanLabel || sum.shortLabel || getShortLabel(el),
+        selector: getUniqueSelector(el),
+        sourceLocation: srcLoc,
+        component: compStr,
+      };
+    });
+    const labelList = multiTargets.map((t) => t.humanLabel).join(" + ");
+    const summary = {
+      tag: "multi",
+      shortLabel: `${multiTargets.length} elements`,
+      humanLabel: labelList.length > 64 ? `${multiTargets.length} elements` : labelList,
+      sourceLocation: "",
+      keyAttrs: [],
+      classes: [],
+      text: multiTargets.map((t) => t.humanLabel).join(", "),
+      htmlSnippet: "",
+      jsSignals: [],
+      rect: {
+        x: Math.round(anchorRect.left + window.scrollX),
+        y: Math.round(anchorRect.top + window.scrollY),
+        width: Math.round(anchorRect.width),
+        height: Math.round(anchorRect.height),
+      },
+      styles: null,
+    };
+
+    state.editingId = null;
+    state.pendingIntent = "";
+    syncIntentChips();
+    state.optionsOpen = false;
+    state.pendingTarget = {
+      el: anchorEl,
+      selector: multiTargets.map((t) => t.selector).join(", "),
+      summary,
+      multiTargets,
+      selectedText: "",
+    };
+
+    elPopNum.textContent = String(state.nextNumber);
+    elPopSelector.textContent = `${multiTargets.length} elements selected`;
+    elPopDims.textContent = `${multiTargets.length} targets`;
+    elPopComp.textContent = multiTargets.map((t) => t.humanLabel).join(" · ");
+    elPopComp.style.display = "block";
+    elPopCode.style.display = "none";
+    elPopQuote.style.display = "none";
+
+    elPopTextarea.value = "";
+    elPopDelete.style.display = "none";
+    elPopSave.textContent = "Add";
+
+    focusedTargetEl = anchorEl;
+    positionPopoverNear(anchorRect);
+    elPopover.classList.add("open");
+    hideHover();
+    renderDockState();
+    setTimeout(() => elPopTextarea.focus(), 10);
+  }
+
   function openCommentBoxForFocused() {
+    if (state.multiSelectEls && state.multiSelectEls.length >= 2) {
+      openPopoverForMultiSelect();
+      return;
+    }
     const el = focusedTargetEl || tweakSession.el;
     if (!el) return;
     const existing = state.editingId ? state.annotations.find((a) => a.id === state.editingId) : null;
@@ -15855,7 +17246,7 @@
     const rect = el.getBoundingClientRect();
 
     elPopNum.textContent = String(existing ? existing.number : state.nextNumber);
-    elPopSelector.textContent = summary.shortLabel;
+    elPopSelector.textContent = summary.humanLabel || summary.shortLabel;
     elPopDims.textContent = `${summary.rect.width}×${summary.rect.height}`;
 
     const compStr = formatComponentBadge(summary.component);
@@ -15869,8 +17260,6 @@
     elPopDelete.style.display = existing ? "inline-flex" : "none";
     elPopSave.textContent = existing ? "Update" : "Add";
 
-    setPopTab("comment");
-    elTabStyle.style.display = "none"; // Style lives cleanly in Contextual Pill + DialKit Sidebar!
     syncTweakMetaUI();
     positionPopoverNear(rect);
     elPopover.classList.add("open");
@@ -15888,13 +17277,14 @@
   const elOrbDockCanvas = $("nd-orb-dock");
   const elDrawer = $("nd-drawer");
   const elDrawerTitle = $("nd-drawer-title");
+  const elDrawerCount = $("nd-drawer-count");
   const elDrawerClose = $("nd-drawer-close");
   const elVerifyBtn = $("nd-verify-btn");
   const elDrawerList = $("nd-drawer-list");
   const elDevDockBtn = $("nd-dev-dock-btn");
   const elDevBadge = $("nd-dev-badge");
+  const elBar = $("nd-bar");
   const elSettingsBtn = $("nd-settings-btn");
-  const elSbSettingsBtn = $("nd-sb-settings-btn");
   const elSettingsPop = $("nd-settings-pop");
   const elSettingsClose = $("nd-settings-close");
   const elSetThemeLight = $("nd-set-theme-light");
@@ -15905,8 +17295,8 @@
   const elSetVolFill = $("nd-set-vol-fill");
   const elSetVolVal = $("nd-set-vol-val");
   const elSetDevSw = $("nd-set-dev-sw");
+  const elSetPauseAnim = $("nd-set-pause-anim");
   const elSetAlwaysOn = $("nd-set-always-on");
-  const elSetResetAll = $("nd-set-reset-all");
   const elSetShortcuts = $("nd-set-shortcuts");
   const elDevPanel = $("nd-dev-panel");
   const elDevPanelHead = $("nd-dev-panel-head");
@@ -16024,22 +17414,73 @@
   }
 
   let orbRaf = null;
+  let isOrbHoveredOrActive = false;
   const prefersReducedMotion =
     window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function drawStaticOrbs() {
+    if (!state.active) return;
+    if (state.collapsed) drawDottedOrb(elOrbCollapsedCanvas, 0.6);
+    else drawDottedOrb(elOrbDockCanvas, 0.6);
+  }
+
+  function shouldAnimateOrb() {
+    if (!state.active || state.pauseAnimations || prefersReducedMotion) return false;
+    return isOrbHoveredOrActive || state.orbState === "copied" || state.orbState === "capturing";
+  }
 
   function tickOrbs(now) {
     if (!state.active) {
       orbRaf = null;
       return;
     }
-    const t = prefersReducedMotion ? 0.6 : (now - orbStart) / 1000;
+    if (!shouldAnimateOrb()) {
+      drawStaticOrbs();
+      orbRaf = null;
+      return;
+    }
+    const t = (now - orbStart) / 1000;
     if (state.collapsed) drawDottedOrb(elOrbCollapsedCanvas, t);
     else drawDottedOrb(elOrbDockCanvas, t);
-    if (!prefersReducedMotion) orbRaf = requestAnimationFrame(tickOrbs);
+    orbRaf = requestAnimationFrame(tickOrbs);
   }
 
   function startOrbs() {
-    if (!orbRaf && state.active) orbRaf = requestAnimationFrame(tickOrbs);
+    if (!state.active) {
+      if (orbRaf) {
+        cancelAnimationFrame(orbRaf);
+        orbRaf = null;
+      }
+      return;
+    }
+    if (!shouldAnimateOrb()) {
+      if (orbRaf) {
+        cancelAnimationFrame(orbRaf);
+        orbRaf = null;
+      }
+      drawStaticOrbs();
+      return;
+    }
+    if (!orbRaf) orbRaf = requestAnimationFrame(tickOrbs);
+  }
+
+  if (elOrbPill) {
+    elOrbPill.addEventListener("pointerenter", () => {
+      isOrbHoveredOrActive = true;
+      startOrbs();
+    });
+    elOrbPill.addEventListener("pointerleave", () => {
+      isOrbHoveredOrActive = false;
+    });
+  }
+  if (elBar) {
+    elBar.addEventListener("pointerenter", () => {
+      isOrbHoveredOrActive = true;
+      startOrbs();
+    });
+    elBar.addEventListener("pointerleave", () => {
+      isOrbHoveredOrActive = false;
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -16137,7 +17578,10 @@
   function relayToTop(payload) {
     if (!IS_CHILD_FRAME) return;
     if (api && api.runtime && api.runtime.sendMessage) {
-      api.runtime.sendMessage({ type: "NUDGE_RELAY_TO_TOP", payload }).catch(() => {});
+      try {
+        const p = api.runtime.sendMessage({ type: "NUDGE_RELAY_TO_TOP", payload });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
     }
   }
 
@@ -16148,8 +17592,8 @@
       state.annotations.forEach((a) => {
         pinMap[a.id] = a.number;
       });
-      api.runtime
-        .sendMessage({
+      try {
+        const p = api.runtime.sendMessage({
           type: "NUDGE_RELAY_TO_CHILDREN",
           payload: {
             action: "SYNC_STATE",
@@ -16161,10 +17605,12 @@
             sidebarSide: state.sidebarSide,
             frozen: state.frozen,
             commentMode: state.commentMode,
+            devMode: state.devMode,
             pinMap,
           },
-        })
-        .catch(() => {});
+        });
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
     }
   }
 
@@ -16232,7 +17678,8 @@
     let curr = el;
     let steps = 0;
     while (curr && curr.nodeType === 1 && steps < 8) {
-      const rgb = parseRgb(window.getComputedStyle(curr).backgroundColor);
+      const cs = window.getComputedStyle(curr);
+      const rgb = cs ? parseRgb(cs.backgroundColor) : null;
       if (rgb && rgb.a > 0.25) return rgb;
       curr = curr.parentElement;
       steps++;
@@ -16288,16 +17735,16 @@
     }
   }
 
-  // v11.5: Lightweight zero-jank layout-shift rect tracker (handles app sidebar collapse/expand)
-  let _rectTrackerRaf = 0;
+  // v11.9: Battery-friendly layout-shift rect tracker (ResizeObserver + scroll + 120ms lightweight check)
+  let _rectTrackerTimer = 0;
   let _rectResizeObs = null;
   let _lastTrackedRect = null;
 
   function stopSelectionRectTracker() {
-    if (_rectTrackerRaf && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(_rectTrackerRaf);
+    if (_rectTrackerTimer) {
+      clearInterval(_rectTrackerTimer);
+      _rectTrackerTimer = 0;
     }
-    _rectTrackerRaf = 0;
     _lastTrackedRect = null;
     if (_rectResizeObs) {
       try { _rectResizeObs.disconnect(); } catch (_) {}
@@ -16309,7 +17756,7 @@
     if (
       !state.active ||
       !focusedTargetEl ||
-      !document.contains(focusedTargetEl) ||
+      !focusedTargetEl.isConnected ||
       (!elSelectedBox.classList.contains("visible") && !elCtxPill.classList.contains("open") && !state.sidebarOpen)
     ) {
       stopSelectionRectTracker();
@@ -16342,7 +17789,7 @@
 
   function startSelectionRectTracker(el) {
     stopSelectionRectTracker();
-    if (!el || !state.active || !document.contains(el)) return;
+    if (!el || !state.active || !el.isConnected) return;
     try {
       const r = el.getBoundingClientRect();
       _lastTrackedRect = { left: r.left, top: r.top, width: r.width, height: r.height };
@@ -16360,14 +17807,10 @@
         }
       } catch (_) {}
     }
-    if (typeof requestAnimationFrame === "function") {
-      const tick = () => {
-        _rectTrackerRaf = 0;
-        if (!syncFocusedElementRect(false)) return;
-        _rectTrackerRaf = requestAnimationFrame(tick);
-      };
-      _rectTrackerRaf = requestAnimationFrame(tick);
-    }
+    _rectTrackerTimer = setInterval(() => {
+      if (document.hidden) return;
+      syncFocusedElementRect(false);
+    }, 120);
   }
 
   // ---------------------------------------------------------------------------
@@ -16562,12 +18005,15 @@
     elHoverBox.style.boxShadow = hPal.halo;
     elHoverBox.classList.add("visible");
 
-    const label = getShortLabel(target);
-    elHoverLabel.replaceChildren(
-      h("span", { class: "nd-pixel-sq" }),
-      h("span", null, label),
-      h("span", { class: "nd-hover-dims" }, `${Math.round(rect.width)}×${Math.round(rect.height)}`)
-    );
+    const label = getHumanElementLabel(target) || getShortLabel(target);
+    const hoverComp = probeComponentInfo(target);
+    const hoverSrc = getElementSourceLocation(target, hoverComp);
+    const badgeNodes = [h("span", null, label)];
+    if (hoverSrc) {
+      badgeNodes.push(h("span", { class: "nd-hover-source" }, `Source: ${hoverSrc}`));
+    }
+    badgeNodes.push(h("span", { class: "nd-hover-dims" }, `${Math.round(rect.width)}×${Math.round(rect.height)}`));
+    elHoverLabel.replaceChildren(...badgeNodes);
 
     const labelTop = rect.top > 36 ? rect.top - 32 : Math.min(window.innerHeight - 34, rect.bottom + 6);
     const labelLeft = Math.max(8, Math.min(rect.left, window.innerWidth - 280));
@@ -16618,7 +18064,7 @@
   function formatComponentBadge(comp) {
     if (!comp) return "";
     const chain = comp.chain && comp.chain.length ? comp.chain.join(" › ") : "";
-    const parts = [comp.framework, chain, comp.source].filter(Boolean);
+    const parts = [comp.framework, chain, comp.sourceLocation || comp.source].filter(Boolean);
     return parts.join(" · ");
   }
 
@@ -16653,8 +18099,6 @@
     state.editingId = null;
     state.pendingIntent = "";
     syncIntentChips();
-    setPopTab("comment");
-    elTabStyle.style.display = "none";
     startTweakSession(null, null);
     focusedTargetEl = null;
     elSelectedBox.style.transform = `translate3d(${rect.left}px, ${rect.top}px, 0)`;
@@ -16720,7 +18164,7 @@
     };
 
     elPopNum.textContent = String(state.nextNumber);
-    elPopSelector.textContent = summary.shortLabel;
+    elPopSelector.textContent = summary.humanLabel || summary.shortLabel;
     elPopDims.textContent = `${summary.rect.width}×${summary.rect.height}`;
 
     const compStr = formatComponentBadge(summary.component);
@@ -16744,9 +18188,7 @@
     elPopSave.textContent = "Add";
 
     focusedTargetEl = el;
-    setPopTab("comment");
-    elTabStyle.style.display = "inline-flex";
-    startTweakSession(el, null);
+    startTweakSession(el, liveTweaksMap.get(el) || null);
     syncTweakControlsUI();
     positionPopoverNear(rect);
     elPopover.classList.add("open");
@@ -16769,7 +18211,7 @@
     state.optionsOpen = false;
 
     elPopNum.textContent = String(ann.number);
-    elPopSelector.textContent = (ann.summary && ann.summary.shortLabel) || ann.selector;
+    elPopSelector.textContent = (ann.summary && (ann.summary.humanLabel || ann.summary.shortLabel)) || ann.selector;
     elPopDims.textContent =
       ann.summary && ann.summary.rect ? `${ann.summary.rect.width}×${ann.summary.rect.height}` : "";
 
@@ -16794,9 +18236,7 @@
     elPopSave.textContent = "Update";
 
     focusedTargetEl = el;
-    setPopTab("comment");
-    elTabStyle.style.display = el ? "inline-flex" : "none";
-    startTweakSession(el, ann.tweaks || null);
+    startTweakSession(el, ann.tweaks || (el ? liveTweaksMap.get(el) : null) || null);
     syncTweakControlsUI();
     positionPopoverNear(rect);
     elPopover.classList.add("open");
@@ -16808,8 +18248,7 @@
     }, 10);
   }
 
-  function closePopover(keepTweaks = false) {
-    if (!keepTweaks) revertUnsavedTweaks();
+  function closePopover(keepTweaks = true) {
     elPopover.classList.remove("open");
     focusedTargetEl = null;
     elSelectedBox.classList.remove("visible");
@@ -16855,7 +18294,6 @@
     }
 
     if (!comment) {
-      setPopTab("comment");
       elPopTextarea.focus();
       return;
     }
@@ -16881,7 +18319,7 @@
         }
       }
     } else if (state.pendingTarget) {
-      const { el, selector, summary, selectedText, region } = state.pendingTarget;
+      const { el, selector, summary, selectedText, region, multiTargets } = state.pendingTarget;
       const item = {
         id: "nd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
         number: state.nextNumber++,
@@ -16892,6 +18330,7 @@
         tweaks: hasTweaks ? activeTweaks : null,
         beforeComputed: beforeSnap,
         region: region || null,
+        multiTargets: Array.isArray(multiTargets) && multiTargets.length >= 2 ? multiTargets : null,
         selectedText,
         pagePath: getCurrentPath(),
         pageUrl: redactSensitiveUrl(location.href),
@@ -16899,6 +18338,9 @@
         el,
       };
       state.annotations.push(item);
+      if (item.multiTargets) {
+        clearMultiSelect();
+      }
       if (IS_CHILD_FRAME) {
         relayToTop({
           action: "ADD_ANNOTATION",
@@ -16910,6 +18352,8 @@
             intent: item.intent,
             tweaks: item.tweaks,
             beforeComputed: item.beforeComputed,
+            region: item.region || null,
+            multiTargets: item.multiTargets || null,
             selectedText: item.selectedText,
             frameTag: item.frameTag,
           },
@@ -16919,9 +18363,21 @@
 
     playSound("pinAdd");
     saveSession();
-    elCtxPill.classList.remove("open");
-    closeCtxSub();
-    closePopover(true);
+    if (fromSidebarPin) {
+      const savedAnn = state.editingId
+        ? state.annotations.find((a) => a.id === state.editingId)
+        : state.annotations[state.annotations.length - 1];
+      if (savedAnn) {
+        state.editingId = savedAnn.id;
+        state.pendingTarget = null;
+      }
+      tweakSession.initialSaved = { ...currentTweaks() };
+      showToast("Pinned tweaks to comments");
+    } else {
+      elCtxPill.classList.remove("open");
+      closeCtxSub();
+      closePopover(true);
+    }
     renderAll();
     broadcastToChildren();
   }
@@ -17091,7 +18547,6 @@
     if (!elSettingsPop) return;
     elSettingsPop.classList.toggle("open", Boolean(state.settingsOpen && state.active));
     if (elSettingsBtn) elSettingsBtn.classList.toggle("is-active", Boolean(state.settingsOpen));
-    if (elSbSettingsBtn) elSbSettingsBtn.classList.toggle("is-active", Boolean(state.settingsOpen));
     if (elSetThemeLight) elSetThemeLight.classList.toggle("active", state.theme === "light");
     if (elSetThemeDark) elSetThemeDark.classList.toggle("active", state.theme === "dark");
     if (elSetSoundSw) elSetSoundSw.setAttribute("aria-checked", String(Boolean(state.soundEnabled)));
@@ -17108,6 +18563,7 @@
     if (elSetVolFill) elSetVolFill.style.width = `${volPct}%`;
     if (elSetVolVal) elSetVolVal.textContent = `${volPct}%`;
     if (elSetDevSw) elSetDevSw.setAttribute("aria-checked", String(Boolean(state.devMode)));
+    if (elSetPauseAnim) elSetPauseAnim.setAttribute("aria-checked", String(Boolean(state.pauseAnimations)));
     if (elSetAlwaysOn) elSetAlwaysOn.setAttribute("aria-checked", String(Boolean(state.alwaysOn)));
   }
 
@@ -17392,7 +18848,9 @@
 
   function renderDrawer() {
     elDrawer.classList.toggle("open", state.drawerOpen && !state.collapsed);
-    elDrawerTitle.textContent = `Comments (${state.annotations.length})`;
+    if (elDrawerTitle) elDrawerTitle.textContent = "Comments";
+    if (elDrawerCount) elDrawerCount.textContent = String(state.annotations.length);
+    syncOutputDetailSeg();
     if (elVerifyBtn) elVerifyBtn.style.display = state.annotations.length > 0 ? "inline-flex" : "none";
     elDrawerList.replaceChildren();
 
@@ -17405,34 +18863,63 @@
       const row = document.createElement("div");
       row.className = "nd-drawer-item";
       row.style.animationDelay = `${Math.min(idx * 28, 180)}ms`;
+
+      const targetLabel = (ann.summary && (ann.summary.humanLabel || ann.summary.shortLabel)) || ann.selector || "element";
+
+      let verifyBadgeEl = null;
+      const isCurPage = !ann.pagePath || ann.pagePath === getCurrentPath();
+      if (isCurPage) {
+        let ver = verificationResults.get(ann.id);
+        if (!ver && state.drawerOpen) {
+          ver = evaluateSingleAnnotation(ann);
+          verificationResults.set(ann.id, ver);
+        }
+        if (ver) {
+          const badgeLabel = ver.status === "pass" ? "Applied" : ver.status === "missing" ? "Missing" : "Pending";
+          verifyBadgeEl = h("span", {
+            class: "nd-verify-badge is-" + ver.status,
+            "data-verify-status": ver.status,
+            "data-tip": ver.detail || badgeLabel,
+          }, [
+            h("span", { class: "nd-verify-dot", "aria-hidden": "true" }),
+            badgeLabel,
+          ]);
+        }
+      }
+
+      const metaItems = [];
+      const srcLoc = ann.sourceLocation || (ann.summary && ann.summary.sourceLocation);
+      if (srcLoc) {
+        metaItems.push(h("span", { class: "nd-drawer-meta-chip" }, srcLoc));
+      }
+      const tweakCount = ann.tweaks && typeof ann.tweaks === "object" ? Object.keys(ann.tweaks).length : 0;
+      if (tweakCount > 0) {
+        metaItems.push(h("span", { class: "nd-drawer-meta-chip" }, `${tweakCount} ${tweakCount === 1 ? "tweak" : "tweaks"}`));
+      }
+      if (Array.isArray(ann.multiTargets) && ann.multiTargets.length > 1) {
+        metaItems.push(h("span", { class: "nd-drawer-meta-chip" }, `${ann.multiTargets.length} elements`));
+      }
+      if (ann.layout) {
+        metaItems.push(h("span", { class: "nd-layout-badge" }, "layout"));
+      }
+      if (ann.layout && ann.layout.lostByRerender) {
+        metaItems.push(h("span", { class: "nd-layout-warn" }, "lost by page re-render"));
+      }
+      if (ann.pagePath && ann.pagePath !== getCurrentPath()) {
+        metaItems.push(h("span", { class: "nd-route-pill" }, ann.pagePath));
+      }
+
       row.replaceChildren(
-        h("span", { class: "nd-pop-num" }, String(ann.number)),
-        h("div", { class: "nd-drawer-item-body" }, [
-          h("div", { class: "nd-drawer-item-sel" }, [
-            (ann.summary && ann.summary.shortLabel) || ann.selector,
-            ann.layout ? h("span", { class: "nd-layout-badge" }, "layout") : null,
-            ann.layout && ann.layout.lostByRerender ? h("span", { class: "nd-layout-warn" }, "lost by page re-render") : null,
-            (ann.pagePath && ann.pagePath !== getCurrentPath()) ? h("span", { class: "nd-route-pill" }, ann.pagePath) : null,
-            (() => {
-              const isCurPage = !ann.pagePath || ann.pagePath === getCurrentPath();
-              if (!isCurPage) return null;
-              let ver = verificationResults.get(ann.id);
-              if (!ver && state.drawerOpen) {
-                ver = evaluateSingleAnnotation(ann);
-                verificationResults.set(ann.id, ver);
-              }
-              if (!ver) return null;
-              const badgeText = ver.status === "pass" ? "✓ Applied" : ver.status === "missing" ? "✕ Missing" : "○ Pending";
-              return h("span", {
-                class: "nd-verify-badge is-" + ver.status,
-                "data-verify-status": ver.status,
-                "data-tip": ver.detail || badgeText,
-              }, badgeText);
-            })(),
-          ]),
-          h("div", { class: "nd-drawer-item-note" }, ann.comment),
+        h("div", { class: "nd-drawer-item-top" }, [
+          h("span", { class: "nd-drawer-pin-num" }, String(ann.number)),
+          h("span", { class: "nd-drawer-item-sel", "data-tip": targetLabel }, targetLabel),
+          verifyBadgeEl,
+          h("button", { type: "button", class: "nd-drawer-del-btn", "aria-label": "Remove comment", "data-tip": "Remove", "data-del": ann.id }, [iconEl("x")]),
         ]),
-        h("button", { class: "nd-btn nd-btn-danger nd-icon-btn", "data-tip": "Remove", "data-del": ann.id }, [iconEl("x")])
+        h("div", { class: "nd-drawer-item-body" }, [
+          ann.comment ? h("div", { class: "nd-drawer-item-note" }, ann.comment) : null,
+          metaItems.length > 0 ? h("div", { class: "nd-drawer-item-meta" }, metaItems) : null,
+        ])
       );
 
       row.addEventListener("click", (e) => {
@@ -17484,7 +18971,8 @@
       elDevBadge.classList.toggle("visible", Boolean(state.devMode && errCnt > 0));
     }
 
-    elCopyBtn.disabled = count === 0 && !(state.devErrorsEnabled && state.devErrors.length > 0);
+    const liveTweakedCount = typeof getLiveTweakedElements === "function" ? getLiveTweakedElements().length : 0;
+    elCopyBtn.disabled = count === 0 && liveTweakedCount === 0 && !(state.devErrorsEnabled && state.devErrors.length > 0);
     elClearItem.style.display = count > 0 || hasShot ? "inline-flex" : "none";
 
     elShotBtn.classList.toggle("is-active", hasShot);
@@ -17563,7 +19051,7 @@
       clearDistanceGuides();
       return;
     }
-    const target = promoteHit(document.elementFromPoint(e.clientX, e.clientY), e.shiftKey);
+    const target = promoteHit(deepElementFromPoint(e.clientX, e.clientY), e.shiftKey);
     if (target !== state.hoveredEl) {
       state.hoveredEl = target;
       updateHoverVisual(target);
@@ -17579,6 +19067,9 @@
 
   document.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    if (typeof elFirstHint !== "undefined" && elFirstHint && elFirstHint.classList.contains("open")) {
+      dismissFirstHint();
+    }
     const _ownPath = e.composedPath ? e.composedPath() : [e.target];
     if (!_ownPath.some((n) => isOwnElement(n))) {
       if (elSelectMenu && elSelectMenu.classList.contains("open")) closeSelectMenu();
@@ -17596,7 +19087,7 @@
 
     // v10.2: Plain click-and-drag directly reorders ANY flex child (already selected OR newly hit via promoteHit)
     let dragCandidate = null;
-    if (focusedTargetEl && document.contains(focusedTargetEl)) {
+    if (focusedTargetEl && focusedTargetEl.isConnected) {
       const fr = focusedTargetEl.getBoundingClientRect();
       if (e.clientX >= fr.left && e.clientX <= fr.right && e.clientY >= fr.top && e.clientY <= fr.bottom) {
         const ctx = getLayoutContext(focusedTargetEl);
@@ -17606,7 +19097,7 @@
       }
     }
     if (!dragCandidate) {
-      const rawHit = (document.elementFromPoint && document.elementFromPoint(e.clientX, e.clientY)) || e.target;
+      const rawHit = deepElementFromPoint(e.clientX, e.clientY) || e.target;
       const promoted = promoteHit(rawHit, false);
       if (promoted && !isOwnElement(promoted)) {
         const ctx = getLayoutContext(promoted);
@@ -17706,11 +19197,20 @@
     }
   }, true);
 
+  function cancelRegionDrag() {
+    if (!regionDrag) return false;
+    const wasActive = Boolean(regionDrag.active);
+    regionDrag = null;
+    if (elRegionBox) elRegionBox.classList.remove("visible");
+    return wasActive;
+  }
+
   document.addEventListener("pointercancel", () => {
     if (directFlexDrag) {
       directFlexDrag = false;
       cancelCanvasDrag();
     }
+    cancelRegionDrag();
   }, true);
 
   function onClickCapture(e) {
@@ -17731,8 +19231,23 @@
     e.stopPropagation();
     e.stopImmediatePropagation();
 
-    const target = promoteHit(document.elementFromPoint(e.clientX, e.clientY), e.shiftKey);
+    const target = promoteHit(deepElementFromPoint(e.clientX, e.clientY), e.shiftKey);
     if (!target || isOwnElement(target)) return;
+    if (typeof elFirstHint !== "undefined" && elFirstHint && elFirstHint.classList.contains("open")) {
+      dismissFirstHint();
+    }
+    if (e.metaKey || e.ctrlKey) {
+      toggleMultiSelectElement(target);
+      if (state.multiSelectEls.length > 0) {
+        renderContextualPill(target);
+      } else {
+        closeContextualUI(false);
+      }
+      return;
+    }
+    if (state.multiSelectEls && state.multiSelectEls.length > 0) {
+      clearMultiSelect();
+    }
     selectElementForInspection(target, state.commentMode);
   }
 
@@ -17764,6 +19279,7 @@
       rafPending = false;
       repositionPins();
       updateSelectedRing();
+      if (state.multiSelectEls && state.multiSelectEls.length > 0) renderMultiSelectBoxes();
       if (cpState.open && cpState.allowGradient && cpState.mode === "gradient") renderGradOverlay();
       if (focusedTargetEl && elCtxPill.classList.contains("open")) positionCtxPillNear(focusedTargetEl.getBoundingClientRect());
       clampShellPosition();
@@ -17771,7 +19287,8 @@
   }
 
   async function handleCopyText() {
-    if (state.annotations.length === 0 && !(state.devErrorsEnabled && state.devErrors.length > 0)) return;
+    const liveTweaksCount = getLiveTweakedElements().length;
+    if (state.annotations.length === 0 && liveTweaksCount === 0 && !(state.devErrorsEnabled && state.devErrors.length > 0)) return;
     const md = buildMarkdownPrompt();
     const ok = await copyTextOnly(md);
 
@@ -17782,16 +19299,27 @@
 
     playSound("copy");
     state.orbState = "copied";
+    startOrbs();
     elCopyBtn.classList.add("copied");
     elCopySwap.dataset.state = "b";
     elCopyLabel.textContent = "Copied";
-    showToast(`Copied ${state.annotations.length} comment${state.annotations.length === 1 ? "" : "s"} (HTML + CSS + JS)`);
+    const annCount = state.annotations.length;
+    if (annCount > 0 && liveTweaksCount > 0) {
+      showToast(`Copied ${annCount} comment${annCount === 1 ? "" : "s"} & live tweaks for AI`);
+    } else if (annCount > 0) {
+      showToast(`Copied ${annCount} comment${annCount === 1 ? "" : "s"} for AI`);
+    } else if (liveTweaksCount > 0) {
+      showToast(`Copied ${liveTweaksCount} live CSS tweak${liveTweaksCount === 1 ? "" : "s"} for AI`);
+    } else {
+      showToast("Copied captured errors for AI");
+    }
 
     setTimeout(() => {
       state.orbState = "active";
       elCopyBtn.classList.remove("copied");
       elCopySwap.dataset.state = "a";
-      elCopyLabel.textContent = "Copy";
+      elCopyLabel.textContent = "Copy for AI";
+      startOrbs();
     }, 1500);
   }
 
@@ -17847,7 +19375,6 @@
     const code = e.code || "";
 
     // Focus trap inside active modals/popovers
-    if (elWelcomeBackdrop && elWelcomeBackdrop.classList.contains("open") && trapDialogFocus(e, elWelcomeBackdrop)) return;
     if (state.shortcutsOpen && trapDialogFocus(e, elShortcutsModal)) return;
     if (elPopover.classList.contains("open") && trapDialogFocus(e, elPopover)) return;
 
@@ -17886,9 +19413,15 @@
         showToast("Crop cancelled");
         return;
       }
-      // 2. Active Flex Drag or Gradient Handle Drag -> cancel drag
+      // 2. Active Region Drag, Flex Drag, or Gradient Handle Drag -> cancel drag
+      if (regionDrag) {
+        e.preventDefault();
+        cancelRegionDrag();
+        return;
+      }
       if (canvasDragState.active || canvasDragState.pending) {
         e.preventDefault();
+        directFlexDrag = false;
         cancelCanvasDrag();
         return;
       }
@@ -17896,10 +19429,15 @@
         e.preventDefault();
         return;
       }
-      // 3. Welcome Guide / Shortcuts modal / Lightbox -> close modal
-      if (elWelcomeBackdrop && elWelcomeBackdrop.classList.contains("open")) {
+      // 3. Startup guide modal / First-launch hint / Shortcuts modal / Lightbox -> close
+      if (typeof elWelcomeBackdrop !== "undefined" && elWelcomeBackdrop && elWelcomeBackdrop.classList.contains("open")) {
         e.preventDefault();
-        dismissWelcomeGuide();
+        dismissStartupGuide();
+        return;
+      }
+      if (typeof elFirstHint !== "undefined" && elFirstHint && elFirstHint.classList.contains("open")) {
+        e.preventDefault();
+        dismissFirstHint();
         return;
       }
       if (state.shortcutsOpen) {
@@ -17957,6 +19495,13 @@
         closePopover();
         return;
       }
+      // 5b. Active Multi-Element Select -> clear multi-selection
+      if (state.multiSelectEls && state.multiSelectEls.length > 0) {
+        e.preventDefault();
+        clearMultiSelect();
+        showToast("Multi-selection cleared");
+        return;
+      }
       // 6. Active Comment Mode -> exit to Inspect mode
       if (state.commentMode) {
         e.preventDefault();
@@ -18008,9 +19553,12 @@
       return;
     }
 
+    // Quiet Browse Mode: NEVER hijack single-letter or page shortcuts while browsing!
+    if (state.mode === "browse") return;
+
     // Copy Full Context: Ctrl/Cmd + Shift + X (avoids Firefox DevTools Ctrl+Shift+C collision)
     if ((e.metaKey || e.ctrlKey) && e.shiftKey && (code === "KeyX" || k === "x")) {
-      if (!IS_CHILD_FRAME && state.annotations.length > 0) {
+      if (!IS_CHILD_FRAME && (state.annotations.length > 0 || getLiveTweakedElements().length > 0 || (state.devErrorsEnabled && state.devErrors.length > 0))) {
         e.preventDefault();
         handleCopyText();
       }
@@ -18129,6 +19677,10 @@
       captureAnnotatedScreenshot();
     } else if (code === "KeyC") {
       e.preventDefault();
+      if (state.multiSelectEls && state.multiSelectEls.length >= 2) {
+        openPopoverForMultiSelect();
+        return;
+      }
       state.mode = "annotate";
       state.commentMode = !state.commentMode;
       playSound("modeSwitch");
@@ -18183,7 +19735,7 @@
         initTop: rect.top,
         moved: false,
       };
-      handleEl.setPointerCapture(e.pointerId);
+      try { handleEl.setPointerCapture(e.pointerId); } catch (_) {}
     });
 
     handleEl.addEventListener("pointermove", (e) => {
@@ -18211,6 +19763,9 @@
       const wasClick = !drag.moved;
       drag = null;
       if (wasClick && options.onClick) options.onClick();
+    });
+    handleEl.addEventListener("pointercancel", () => {
+      drag = null;
     });
   }
 
@@ -18244,15 +19799,27 @@
     showToast(state.frozen ? "Animations frozen — pin any state" : "Animations resumed");
   }
 
+  function notifyPageBridgeDevMode(enabled) {
+    try {
+      const targetOrigin = window.location.origin && window.location.origin !== "null" ? window.location.origin : "*";
+      window.postMessage(
+        { source: "nudge-content", type: "NUDGE_SET_DEV_MODE", enabled: Boolean(enabled) },
+        targetOrigin
+      );
+    } catch (_) {}
+  }
+
   function setDevMode(on) {
     state.devMode = Boolean(on);
     state.devErrorsEnabled = state.devMode;
+    notifyPageBridgeDevMode(state.devMode);
     if (!state.devMode) {
       state.devPanelOpen = false;
     } else {
       try { document.dispatchEvent(new CustomEvent("nudge:request-dev-errors")); } catch (_) {}
     }
     renderAll();
+    broadcastToChildren();
   }
 
   function toggleSettingsFrom(anchorEl) {
@@ -18266,12 +19833,6 @@
     elSettingsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       toggleSettingsFrom(elSettingsBtn);
-    });
-  }
-  if (elSbSettingsBtn) {
-    elSbSettingsBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      toggleSettingsFrom(elSbSettingsBtn);
     });
   }
   if (elSettingsClose) {
@@ -18381,12 +19942,37 @@
       setDevMode(!state.devMode);
     });
   }
+  if (elSetPauseAnim) {
+    elSetPauseAnim.addEventListener("click", () => {
+      playSound("modeSwitch");
+      state.pauseAnimations = !state.pauseAnimations;
+      saveSession();
+      renderDockState();
+      drawStaticOrbs();
+      showToast(state.pauseAnimations ? "Orb motion paused" : "Orb motion enabled on hover");
+    });
+  }
   try {
-    if (api && api.storage && api.storage.local) {
-      api.storage.local.get("nudge_always_on").then((res) => {
-        state.alwaysOn = Boolean(res && res.nudge_always_on);
-        renderSettingsPop();
-      }).catch(() => {});
+    if (api && api.runtime && typeof api.runtime.sendMessage === "function") {
+      const p = api.runtime.sendMessage({ type: "NUDGE_GET_ALWAYS_ON", origin: location.origin });
+      if (p && typeof p.then === "function") {
+        p.then((res) => {
+          if (res && typeof res.enabled === "boolean") {
+            state.alwaysOn = res.enabled;
+            renderSettingsPop();
+          } else if (api.storage && api.storage.local) {
+            try {
+              const sp = api.storage.local.get("nudge_always_on");
+              if (sp && typeof sp.then === "function") {
+                sp.then((s) => {
+                  state.alwaysOn = Boolean(s && s.nudge_always_on);
+                  renderSettingsPop();
+                }).catch(() => {});
+              }
+            } catch (_) {}
+          }
+        }).catch(() => {});
+      }
     }
   } catch (_) {}
   if (elSetAlwaysOn) {
@@ -18396,28 +19982,16 @@
       state.alwaysOn = nextVal;
       renderSettingsPop();
       try {
-        if (api && api.storage && api.storage.local) {
-          api.storage.local.set({ nudge_always_on: nextVal }).catch(() => {});
-        }
-      } catch (_) {}
-      try {
         if (api && api.runtime && api.runtime.sendMessage) {
-          const p = api.runtime.sendMessage({ type: "NUDGE_SET_ALWAYS_ON", enabled: nextVal });
+          const p = api.runtime.sendMessage({ type: "NUDGE_SET_ALWAYS_ON", enabled: nextVal, origin: location.origin });
           if (p && typeof p.catch === "function") p.catch(() => {});
         }
       } catch (_) {}
       showToast(
         nextVal
-          ? "Always On enabled — Nudge will auto-start on websites"
-          : "Always On disabled — click extension icon to open"
+          ? "Always On enabled for this site"
+          : "Always On disabled for this site"
       );
-    });
-  }
-  if (elSetResetAll) {
-    elSetResetAll.addEventListener("click", () => {
-      state.settingsOpen = false;
-      renderSettingsPop();
-      resetAllPageTweaks(false);
     });
   }
   if (elSetShortcuts) {
@@ -18500,7 +20074,7 @@
       devOffX = e.clientX - r.left;
       devOffY = e.clientY - r.top;
       elDevPanel.classList.add("is-dragging");
-      elDevPanelHead.setPointerCapture(e.pointerId);
+      try { elDevPanelHead.setPointerCapture(e.pointerId); } catch (_) {}
     });
     elDevPanelHead.addEventListener("pointermove", (e) => {
       if (!devDragging) return;
@@ -18511,10 +20085,12 @@
       elDevPanel.style.left = `${Math.round(left)}px`;
       elDevPanel.style.top = `${Math.round(top)}px`;
     });
-    elDevPanelHead.addEventListener("pointerup", () => {
+    const stopDevDrag = () => {
       devDragging = false;
       elDevPanel.classList.remove("is-dragging");
-    });
+    };
+    elDevPanelHead.addEventListener("pointerup", stopDevDrag);
+    elDevPanelHead.addEventListener("pointercancel", stopDevDrag);
   }
 
   if (systemDarkMq && systemDarkMq.addEventListener) {
@@ -18738,7 +20314,11 @@
   function setActive(active) {
     state.active = active;
     if (!active) {
+      directFlexDrag = false;
       cancelCanvasDrag();
+      cancelRegionDrag();
+      stopSelectionRectTracker();
+      clearMultiSelect();
       clearAllTracked();
       if (state.frozen) { state.frozen = false; applyFreezeState(false); }
       hideHover();
@@ -18766,10 +20346,12 @@
   });
 
   elStopBtn.addEventListener("click", () => { playSound("stop"); setActive(false); });
-  elScOpen.addEventListener("click", () => {
-    state.shortcutsOpen = true;
-    renderDockState();
-  });
+  if (elScOpen) {
+    elScOpen.addEventListener("click", () => {
+      state.shortcutsOpen = true;
+      renderDockState();
+    });
+  }
   elScClose.addEventListener("click", () => {
     state.shortcutsOpen = false;
     renderDockState();
@@ -18805,12 +20387,20 @@
   document.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("blur", () => {
     if (isComparingOriginal) endCompareOriginal();
+    if (directFlexDrag) {
+      directFlexDrag = false;
+      cancelCanvasDrag();
+    }
+    cancelRegionDrag();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && isComparingOriginal) endCompareOriginal();
   });
   window.addEventListener("scroll", scheduleReposition, true);
-  window.addEventListener("resize", scheduleReposition, true);
+  window.addEventListener("resize", () => {
+    scheduleReposition();
+    drawStaticOrbs();
+  }, true);
 
   if (api && api.runtime && api.runtime.onMessage) {
     api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -18864,9 +20454,13 @@
         return;
       }
 
-      // Child iframe receives synced state & renumbered pin map from top frame
+      // Child iframe receives synced state, reset commands & renumbered pin map from top frame
       if (msg.type === "NUDGE_FROM_TOP" && IS_CHILD_FRAME && msg.payload) {
         const p = msg.payload;
+        if (p.action === "RESET_ALL_TWEAKS" || (p.resetAllTweaks && p.action !== "SYNC_STATE")) {
+          resetAllPageTweaks(true);
+          return;
+        }
         if (p.action === "SYNC_STATE") {
           state.active = Boolean(p.active);
           state.mode = p.mode || "annotate";
@@ -18879,6 +20473,11 @@
             state.sidebarSide = p.sidebarSide;
           }
           if (typeof p.commentMode === "boolean") state.commentMode = p.commentMode;
+          if (typeof p.devMode === "boolean" && p.devMode !== state.devMode) {
+            state.devMode = p.devMode;
+            state.devErrorsEnabled = state.devMode;
+            notifyPageBridgeDevMode(state.devMode);
+          }
           if (p.resetAllTweaks) resetAllPageTweaks(true);
           if (typeof p.frozen === "boolean" && p.frozen !== state.frozen) {
             state.frozen = p.frozen;
@@ -18892,8 +20491,19 @@
             state.nextNumber = maxNum + 1;
           }
           if (!state.active) {
+            directFlexDrag = false;
+            cancelCanvasDrag();
+            cancelRegionDrag();
+            stopSelectionRectTracker();
+            clearMultiSelect();
+            clearAllTracked();
+            if (state.frozen) { state.frozen = false; applyFreezeState(false); }
             hideHover();
             closePopover();
+            state.sidebarOpen = false;
+            elSidebar.classList.remove("open");
+            closeAllFloatingPopups(true);
+            closeContextualUI(false);
           }
           renderAll();
         }
@@ -18986,9 +20596,10 @@
   ensureGoogleFont("DM Sans");
   if (!IS_CHILD_FRAME) {
     loadSession();
+    if (state.devMode) notifyPageBridgeDevMode(true);
     renderAll();
     broadcastToChildren();
-    showToast(IS_AUTO_START ? "Nudge ready (Browse) — press P to inspect" : "Nudge ready — press K for shortcuts");
+    showToast(IS_AUTO_START ? "Nudge ready (Browse) — click dock to inspect" : "Nudge ready — press K for shortcuts");
   } else {
     renderAll();
     relayToTop({ action: "CHILD_HELLO" });

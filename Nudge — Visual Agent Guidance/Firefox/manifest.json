@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Nudge \u2014 Visual Agent Guidance",
-  "version": "11.8.0",
+  "version": "11.14.0",
   "description": "Minimal floating orb & visual CSS inspector with Figma-style C-key comments, drag-scrub steppers, CSP-safe font preview, sensitive-data redaction, and clean Markdown handoff for AI coding agents.",
   "browser_specific_settings": {
     "gecko": {

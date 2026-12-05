@@ -1,6 +1,58 @@
-# Nudge v11.8 — Visual Agent Guidance
+# Nudge v11.14 — Visual Agent Guidance
 
 Nudge is a minimal floating-orb visual inspector, live CSS & Flex layout editor, and opt-in Dev debugger for Firefox (MV3) that packages exact selectors, React/Vue/Svelte component chains, isolated Component CSS, live before→after CSS & layout diffs, redacted HTML snippets, and optional runtime/API errors into clean Markdown for AI coding agents.
+
+
+## What's New in v11.14.0
+- **OCR 2-Stage Hardening Pass (8 Verified Fixes, Zero Behavior Regressions)**:
+  - **Top-Frame Reset All (`Shift+R`) -> Child Iframe Sync**: Fixed `resetAllPageTweaks()` relay payload (`action: "RESET_ALL_TWEAKS"`) and child `NUDGE_FROM_TOP` listener so `Shift+R` / Reset All reliably reverts live CSS tweaks inside embedded iframes.
+  - **Child Iframe Multi-Select & Region Relay**: Preserved `multiTargets` and `region` metadata in child `ADD_ANNOTATION` relay messages so grouped and region comments inside iframes export in full to the top-frame Comments Drawer and Markdown prompt.
+  - **Full Deactivation Cleanup**: Stopping Nudge (`setActive(false)`) now clears multi-select highlights and stops the `120ms` rect tracker / `ResizeObserver` in both top frames and child iframes, closing any open child Sidebar, Quick Pill, or floating popovers cleanly.
+  - **Chrome MV3 / Invalidated-Context `sendMessage` & `storage` Safety**: Guarded `relayToTop`, `broadcastToChildren`, `resetAllPageTweaks`, and session storage calls against `undefined` returns or synchronous throws when an extension context is invalidated.
+  - **Stuck-Drag & Zero-Width `NaN` Prevention**: Added `Escape`, `pointercancel`, and `window.blur` cancellation for Region Drag (`Ctrl+Drag`) and Flex Drag, added `pointercancel` + safe `setPointerCapture` across all drag/scrub controllers, and guarded zero-width rects in Color Picker & Opacity Slider.
+  - **Null `getComputedStyle()` & Multi-Select Deselect Polish**: Guarded `getComputedStyle()` calls against `null` returns on hidden/detached nodes, closed stale Quick Pill when `Cmd/Ctrl + Click` deselects the last multi-selected element, and validated `r.ok` on both Google Fonts CSS & `.woff2` fetches in Firefox/Chrome `background.js`.
+
+## What's New in v11.13.0
+- **Inline Right-Aligned WCAG Contrast Badge**: Moved `.nd-contrast-badge` directly inside the Text Color trigger pill (`#nd-sb-color-btn` / `.dk-color-btn`), aligned to the right edge (`margin-left: auto; flex-shrink: 0; font-variant-numeric: tabular-nums`) beside the swatch and color value, with calm semantic contrast tints and live ratio updates on color pick.
+- **Zero Stacked Token Sub-Rows**: Removed cluttered `.nd-token-match-pill` / `.nd-inline-meta-row` sub-rows beneath **Color**, **Fill**, and **Border**. Matched CSS variable names are appended cleanly to each button's `data-tip` (e.g. `Text Color · Matches --token-name`), while full clickable `--*` token browsing remains inside the Color Picker popover.
+- **Sidebar Row Alignment & Rhythm Polish**: Unified `178px × 36px` right-column alignment across Font, Weight, Color, Fill, Border summary, Elevation, and Flex Child Order controls, tightened expanded Border row fit, and refined vertical folder rhythm across every Properties Sidebar section.
+
+## What's New in v11.12.0
+- **Expanded 5-Comment Comments Drawer**: Increased `#nd-drawer` (`max-height: min(640px, calc(100vh - 104px))`) and `#nd-drawer-list` (`max-height: min(440px, calc(100vh - 270px))`) with `overscroll-behavior: contain` so up to 5 stacked comment cards display cleanly before smooth scrolling kicks in.
+- **One-Time First-Time Startup Guide Modal**: Restored `#nd-welcome-backdrop` + `#nd-welcome-modal` with the beveled **"Start Nudging"** button (`#nd-welcome-start-btn`) in Nudge's clean Framer/Linear aesthetic (zero dither strip, zero CSS gradients, concentric `14px` / `9px` geometry, 2×3 quick-start grid with accurate v11.12 shortcuts). Gated once per user via `nudge_startup_guide_v11` in `storage.local` (with `localStorage` fallback), dismissible via button, `Esc`, or backdrop click, and cleanly non-conflicting with `#nd-first-hint`.
+
+## What's New in v11.11.0
+- **Comments Drawer Redesign**: Calm Jakub Krehel `better-ui` / `better-layout` surface hierarchy with tabular count badge (`#nd-drawer-count`), unified Verify / Clear / Close action cluster, concentric `Prompt` detail segmented control, non-overlapping comment cards with quiet status dots (`Applied` / `Pending` / `Missing`), and compact metadata chips (`sourceLocation`, tweak/element counts).
+- **OKLCH & HSL Color Picker Upgrade**: Added `OKLCH` to the Color Picker format switcher (`HEX` | `RGB` | `HSL` | `OKLCH`), live `oklch(...)` / `oklab(...)` / `color-mix(...)` parsing & direct CSS application, and a 10-swatch perceptual OKLCH palette (`#nd-cp-oklch-palette`).
+- **Reliable First-Time Onboarding Hint**: Updated `#nd-first-hint` to storage key `nudge_first_hint_v11`, centered directly above the Dock (`bottom: 78px`) with crisp 1-line guidance and auto-dismiss on click or `×`.
+- **Whole-App UI, Contrast, Concentric Geometry & Micro-Animation Pass**: Lifted dark/light muted text contrast (`#A1A1AA` / `#9CA3AF` dark, `#52525B` light), enforced concentric radii and `overscroll-behavior: contain`, and standardized GPU-only micro-animations (`--nd-ease-out`, `--nd-ease-in-out`, `--nd-ease-drawer`) with zero `transition: all`, zero zero-scale jumps, and opacity-only reduced-motion fallbacks.
+
+## What's New in v11.10
+- **Zero-Setup React / Next.js / Vite / Turbopack `file:line` Source Detection**:
+  - Added pure `normalizeSourcePath(rawPath)` in `feature-core.js` (and inline mirror in `page-bridge.js`) stripping `turbopack:///[project]/`, `turbopack:///`, `webpack-internal:///./`, `webpack-internal:///`, `webpack:///./`, `webpack:///`, `/@fs/`, and origin URL prefixes while filtering out `node_modules/` and `/.vite/deps/`.
+  - `detectReact(el)` walks the React Fiber tree for `_debugSource`, `_debugOwner._debugSource` (React 18), and `_debugStack.stack` (React 19 dev owner stacks) to emit clean project-relative `sourceLocation` (`src/components/Button.tsx:42`), shown in the hover badge and `buildMarkdownPrompt()` (with `data-nudge-source` attribute fallback).
+- **True Freeze-Everything (`Shift+F`)**:
+  - Extended `applyFreezeState(frozen)` to pause running Web Animations (`document.getAnimations()`, skipping `#nudge-shadow-host`) and playing `<video>` elements, resuming only those exact animations and videos on unfreeze.
+- **Output Detail Toggle (`Compact | Standard | Detailed`)**:
+  - Added concentric segmented control (`#nd-output-detail-seg`) in the Comments Drawer header, persisted via `nudgeOutputDetail` in `storage.local`.
+  - Controls `buildMarkdownPrompt()` verbosity across `compact` (label + source + selector + comment + CSS diffs), `standard` (default, + component tree & key identifying attrs), and `detailed` (forensic: + bounds/viewport, computed style snapshot, HTML snippet, and iframe tag).
+- **Dual Human-Readable + Agent/Code-Exact Labels & `Cmd/Ctrl + Click` Multi-Element Select**:
+  - Added pure `formatHumanElementLabel(info)` in `feature-core.js` producing clean labels (`button "Submit"`, `heading "Pricing"`, `switch "Dark Mode"`, `icon (svg)`) while stripping hashed/minified class noise (`._871cbca`, `.css-1x2y3z`, `.sc-abc123`), paired with exact code identifiers in Markdown.
+  - Holding `Cmd/Ctrl + Click` in annotate mode toggles multiple elements with blue `.nd-multi-box` highlights; pressing `C` or clicking Comment saves a single grouped annotation with `multiTargets` and clears selection on save or `Esc`.
+
+## What's New in v11.9
+- **Zero-Friction Activation & Auto-Saved Live Tweaks**:
+  - Manual toolbar/shortcut activation now opens the dock expanded immediately, replacing the blocking welcome modal with a dismissible `#nd-first-hint` status pill.
+  - Live CSS tweaks auto-save into `liveTweaksMap` and enable `#nd-copy-btn` (**Copy for AI**) immediately without requiring a separate Pin Tweaks step; closing the Quick Pill preserves all live edits, and clicking **Pin Tweaks** keeps the Inspector Sidebar open.
+- **Quiet Browse Mode & Pause Orb Motion**:
+  - Browse mode ignores single-letter shortcuts (`P`, `C`, `M`, `S`) so normal page interaction never triggers Nudge tools accidentally.
+  - Added **Pause Orb Motion** (`#nd-set-pause-anim`) in Settings to keep the floating orb static on hover and save battery.
+- **Hardened Lazy Dev Capture & Per-Site Session Storage**:
+  - `page-bridge.js` defers patching `window.fetch`, `XMLHttpRequest`, and `console.error` until `NUDGE_SET_DEV_MODE { enabled: true }` arrives from `event.source === window`, and syncs Dev Mode across child iframes via `SYNC_STATE`.
+  - `background.js` persists active tabs in `storage.session` (`nudge_active_tabs`) and scopes Always On per origin (`nudge_always_on_origins`).
+- **Modern CSS Color & Selector Engine + UI Streamlining**:
+  - `feature-core.js` parses modern `hsl()`/`hsla()`, `oklch()`, `oklab()`, and `color-mix()` colors plus nested functional pseudo-selectors (`splitTopLevelSelectors`).
+  - Removed duplicate controls (`#nd-sb-settings-btn`, `#nd-cp-opacity-input`, `#nd-pane-style`) and clarified action labels (**Copy for AI**, **Copy File**, **Copy Component**, **Copy SVG**).
 
 ## What's New in v11.8
 - **1-Click Left / Right Sidebar Dock Flip (`#nd-sb-side-btn`)**:
